@@ -12,13 +12,17 @@ from django.core.cache import caches
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.db import connection
+from django.db import transaction
 from django.views.decorators.cache import cache_page
 from django_redis.cache import RedisCache
+from prometheus_client import Counter
 from redis import Redis
 
 from api.common import log_json
 from api.provider.models import Provider
 from koku.settings import CacheEnum
+from masu.processor import is_feature_flag_enabled_by_schema
+from masu.processor import SOURCES_CACHE_TRIGGERS_FLAG
 
 
 class KokuCacheError(Exception):
@@ -41,6 +45,10 @@ SOURCES_CACHE_PREFIX = "sources"
 TAG_MAPPING_PREFIX = "tag-mapping"
 OCP_ON_CLOUD_MATCHED_TAGS_PREFIX = "ocp-on-cloud-matched-tags"
 CACHE_GENERATION_PREFIX = "cache-generation"
+
+SOURCES_CACHE_INVALIDATION_COUNTER = Counter(
+    "sources_cache_invalidations", "Number of GET /sources/ cache invalidations", ["reason"]
+)
 
 
 def build_cache_generation_key(schema_name, cache_key_prefix):
@@ -114,10 +122,29 @@ def bump_cache_generation(schema_name, cache_key_prefix):
     return generation
 
 
-def invalidate_sources_cache(schema_name):
+def invalidate_sources_cache(schema_name, reason="source"):
     """Drop the cached GET /sources/ responses of a tenant."""
     if schema_name:
         bump_cache_generation(schema_name, SOURCES_CACHE_PREFIX)
+        SOURCES_CACHE_INVALIDATION_COUNTER.labels(reason=reason).inc()
+
+
+def refresh_sources_cache_on_commit(schema_name, reason):
+    """Drop the cached GET /sources/ responses of a tenant once its transaction commits.
+
+    The triggers that react to ingestion and cost model changes run inside the
+    transaction that writes them, where a bump would be both premature and
+    wrong: a concurrent read could cache the pre-commit state under the new
+    generation, and a rollback would leave a bump without a change.
+    """
+    if not schema_name:
+        return
+
+    def refresh():
+        if is_feature_flag_enabled_by_schema(schema_name, SOURCES_CACHE_TRIGGERS_FLAG, dev_fallback=True):
+            invalidate_sources_cache(schema_name, reason=reason)
+
+    transaction.on_commit(refresh)
 
 
 def cache_page_for_tenant(timeout, *, cache_name, key_prefix):

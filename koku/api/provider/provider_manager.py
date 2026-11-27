@@ -43,6 +43,20 @@ from reporting_common.states import ManifestStep
 
 DATE_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 LOG = logging.getLogger(__name__)
+# Provider fields that `bulk_source_details` turns into GET /sources/ output. A
+# save that touches none of them cannot change the list, so it does not have to
+# drop the tenant's cached responses.
+SOURCE_VISIBLE_PROVIDER_FIELDS = frozenset(
+    {
+        "active",
+        "paused",
+        "polling_timestamp",
+        "created_timestamp",
+        "additional_context",
+        "infrastructure",
+        "type",
+    }
+)
 
 
 class ProviderManagerError(Exception):
@@ -571,9 +585,12 @@ class ProviderManager:
 @receiver(post_save, sender=Provider)
 def provider_post_save_refresh_cache(*args, **kwargs):
     """Invalidate sources view cache after provider save."""
+    update_fields = kwargs.get("update_fields")
+    if update_fields is not None and not SOURCE_VISIBLE_PROVIDER_FIELDS.intersection(update_fields):
+        return
     provider: Provider = kwargs["instance"]
     if customer := provider.customer:
-        invalidate_sources_cache(customer.schema_name)
+        invalidate_sources_cache(customer.schema_name, reason="provider-save")
 
 
 @receiver(post_delete, sender=Provider)
