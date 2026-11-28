@@ -1258,11 +1258,12 @@ class TestBreakdownPopulationSQL(_ReportPeriodMixin, MasuTestCase):
     # H1 regression: Distribution source namespaces in project subtree
     # ------------------------------------------------------------------
     def test_project_subtree_excludes_distribution_sources(self):
-        """[H1] Project leaves must not include Worker/Storage/Network/GPU namespaces.
+        """[H1] Project leaves must not include Worker/Storage/Network/GPU namespaces once distributed.
 
         These namespaces are distribution sources whose costs appear under
-        overhead via distributed rows. Including them in project causes
-        double-counting in the tree total.
+        overhead via distributed rows. Including them in project on a day their
+        distribution ran causes double-counting in the tree total. (On a day it
+        did not run, they keep their cost in project: TestBreakdownMonthlyRatesRTU.)
         """
         with schema_context(self.schema):
             project_leaves = self._breakdown_qs(top_category="project", depth=4)
@@ -1524,6 +1525,16 @@ class TestBreakdownMonthlyRatesRTU(_ReportPeriodMixin, MasuTestCase):
                 monthly_cost_type="worker_distributed",
                 distributed_cost=Decimal("2"),
             ),
+            # Unallocated GPU cost with no GPU distribution that day: it is distributed only for a
+            # complete month (on the 2nd of the next one), and never when the cost model turns it off.
+            dict(
+                namespace="GPU unallocated",
+                custom_name="gpu-month",
+                metric_type="gpu",
+                cost_model_rate_type="Infrastructure",
+                monthly_cost_type="Tag",
+                calculated_cost=Decimal("6"),
+            ),
         ]
         with schema_context(self.schema):
             RatesToUsage.objects.filter(source_uuid=self.provider_uuid, usage_start=self.day).delete()
@@ -1564,10 +1575,18 @@ class TestBreakdownMonthlyRatesRTU(_ReportPeriodMixin, MasuTestCase):
                 calculated=Sum("calculated_cost"), distributed=Sum("distributed_cost")
             )
         cluster_cost = (rtu["calculated"] or Decimal(0)) + (rtu["distributed"] or Decimal(0))
-        self.assertEqual(cluster_cost, Decimal("43"))
+        self.assertEqual(cluster_cost, Decimal("49"))
         self.assertEqual(self._total(self._breakdown(depth=1)), cluster_cost)
-        self.assertEqual(self._total(self._breakdown(depth=2, top_category="project")), Decimal("35"))
+        self.assertEqual(self._total(self._breakdown(depth=2, top_category="project")), Decimal("41"))
         self.assertEqual(self._total(self._breakdown(depth=2, top_category="overhead")), Decimal("8"))
+
+    def test_undistributed_source_namespace_is_a_project(self):
+        """A source namespace whose distribution did not run that day keeps its cost, rate by rate."""
+        project_namespaces = {row.namespace for row in self._breakdown(depth=4, top_category="project")}
+        self.assertIn("GPU unallocated", project_namespaces)
+        self.assertNotIn("Worker unallocated", project_namespaces)  # its distribution ran that day
+        gpu = {row.custom_name: row.cost_value for row in self._breakdown(depth=4, namespace="GPU unallocated")}
+        self.assertEqual(gpu, {"gpu-month": Decimal("6")})
 
     def test_distributed_rows_stay_out_of_the_project_leaves(self):
         """Distributed rows are overhead only: no project leaf carries a distribution type."""
