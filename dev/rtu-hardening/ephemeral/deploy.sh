@@ -125,6 +125,11 @@ deploy)
     if [[ "${SOURCES_BYPASS_RBAC:-}" == "true" ]]; then
         extra+=(--set-parameter "sources-api/BYPASS_RBAC=true")
     fi
+    # FRONTENDS=true (opt-in) also deploys the app's frontends (cost-management UI, chrome, ...), served
+    # through the namespace's gateway route with Keycloak login (COST-4041). Watch the namespace quota.
+    if [[ "${FRONTENDS:-}" == "true" ]]; then
+        extra+=(--frontends true)
+    fi
     bonfire process hccm \
         --source=appsre \
         --set-template-ref "koku=${SHA}" \
