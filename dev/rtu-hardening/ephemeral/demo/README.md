@@ -62,6 +62,8 @@ NS=$NS python3 dev/rtu-hardening/ephemeral/demo/ui_numbers.py rtu-demo 2026-10 r
 
 **Not in the UI yet.** The design (`docs/architecture/cost-breakdown/api-and-frontend.md`, "Tab Restructuring") keeps the Sankey unchanged (it reads the costs report totals) and adds a breakdown table next to it (widget `costBreakdownTable`, flat or tree, PatternFly `TreeView`), fed by the breakdown API: the API is #6102 (draft), the UI COST-7321 (Backlog). Step 3's SQL is that table until then. The Explorer has stacked bars only.
 
+**Prior art: a vibe-coded prototype of the breakdown, February 2026** (about 9 months before this demo), API and UI tree table: [`pgarciaq/koku@pgarciaq-prd04-cost-breakdown-tabletree`](https://github.com/pgarciaq/koku/tree/pgarciaq-prd04-cost-breakdown-tabletree) (last commit `a34bc81b4`, 2026-02-25, "document Cost Details tree table in PRD, DD, and test plan"; an earlier branch without the tree table: `pgarciaq-prd04-cost-breakdown`) and [`pgarciaq/koku-ui@pgarciaq-prd04-cost-breakdown-ui-tabletree`](https://github.com/pgarciaq/koku-ui/tree/pgarciaq-prd04-cost-breakdown-ui-tabletree) (last commit `a7b90913b`, 2026-02-26, "respect costDistribution in Cost Details tree table").
+
 ## Result after the fix (2026-11-28, `ephemeral-grnfft`, image `pr-6425-33c4f65`)
 
 | | October | November (to the 28th) |
