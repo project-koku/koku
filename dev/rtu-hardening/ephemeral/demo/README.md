@@ -31,6 +31,35 @@ Then open `https://<gateway route>/openshift/cost-management` (`bonfire namespac
 
 Checked 2026-11-28 in `ephemeral-grnfft`: 9 frontends deployed (50 of 200 pods, no memory quota in the namespace), login as `rtu-demo` through Keycloak and the costs report through the gateway return the demo's 104,863.78 per cluster for October.
 
+### UI walkthrough: from a screen to the rates behind it
+
+Each screen's numbers come from the costs report, which reads the daily summary that RTU fills; the cost breakdown tree (SQL) shows the per-rate rows behind the same number. `ui_numbers.py` prints what the screens show, fetched the way the UI does (Keycloak login as `rtu-demo`, then the gateway):
+
+```bash
+NS=$NS python3 dev/rtu-hardening/ephemeral/demo/ui_numbers.py rtu-demo 2026-10 rtu-cluster-a
+```
+
+1. **Explorer, group by cluster, October** (`/openshift/cost-management/explorer`): `rtu-cluster-a` and `rtu-cluster-b` each **104,863.78**. That is the breakdown tree's root (`layers.sql`), and the sum of `rates_to_usage` for the cluster.
+2. **Explorer, group by project, cluster A**: the projects' own cost. With **Cost distribution** set to "Distribute through cost models", a project's cost also holds what distribution moved to it. `llm-training` 27,541.43 own, 32,066.99 with distribution; `London` 10,347.85 / 16,461.23. The platform and unallocated namespaces (`GPU unallocated` 9,166.67 own, `Worker unallocated` 4,530.85, `Platform unallocated` 3,789.19) come to 0.00 with distribution: their cost is now the projects'.
+3. **A project's details page** (click `London`): the cost overview and the **Overhead cost breakdown** card split the 16,461.23. The tree shows the same split per rate:
+
+   ```bash
+   oc --context eph -n $NS exec -i "$DB" -- psql -d koku -v project="'London'" -v cluster="'RTU cluster A'" \
+     -v month="'2026-10-01'" < dev/rtu-hardening/ephemeral/demo/project_breakdown.sql
+   ```
+
+   | London, October | UI (costs report) | Breakdown tree |
+   |---|---|---|
+   | Own cost | 10,347.85 | `project.*` leaves: 10,347.85 (10 rates; the GPU monthly tag rate 10,000.00) |
+   | Platform distributed | 74.80 | `overhead.platform_distributed.*`: 74.80 (8 rates) |
+   | Worker distributed | 38.58 | `overhead.worker_distributed.*`: 38.58 (7 rates, two negative) |
+   | GPU distributed | 6,000.00 | `overhead.gpu_distributed.*`: 6,000.00 |
+   | With distribution | 16,461.23 | 16,461.23 |
+
+4. **November** (current month): the GPU distribution has not run yet (it runs for a complete month, on the 2nd of the next one), so `GPU unallocated` still holds its 8,402.78 in the UI and is a project leaf in the tree; both still add up to the cluster's 95,631.91.
+
+The UI has no per-rate view yet: the breakdown API is #6102 and its UI COST-7321. Step 3's SQL is the per-rate view until then.
+
 ## Result after the fix (2026-11-28, `ephemeral-grnfft`, image `pr-6425-33c4f65`)
 
 | | October | November (to the 28th) |
