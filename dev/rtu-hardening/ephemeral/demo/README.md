@@ -18,6 +18,19 @@ oc --context eph -n $NS exec -i "$DB" -- psql -d koku < dev/rtu-hardening/epheme
 
 `dev/rtu-hardening/ephemeral/testdata.sh verify` shows the tenant, the latest migration, the `rates_to_usage` constraints, RTU rows per source and month, and `rate_id` on distributed rows.
 
+## UI
+
+The cost management UI runs in the namespace when it is deployed with `FRONTENDS=true` (as in COST-4041); the default Keycloak user `jdoe` is in org `12345`, so a user in the data's org is needed:
+
+```bash
+FRONTENDS=true SOURCES_BYPASS_RBAC=true KONFLUX_PR=6425 dev/rtu-hardening/ephemeral/deploy.sh deploy
+NS=$NS python3 dev/rtu-hardening/ephemeral/keycloak_user.py create rtu-demo 7654321
+```
+
+Then open `https://<gateway route>/openshift/cost-management` (`bonfire namespace describe $NS` prints the route) and log in as `rtu-demo` with the namespace's default password (also from `bonfire namespace describe`). The UI shows the OpenShift cost views; the cost breakdown has no API on this branch yet (#6102), so the breakdown tree is SQL only (`layers.sql`).
+
+Checked 2026-11-28 in `ephemeral-grnfft`: 9 frontends deployed (50 of 200 pods, no memory quota in the namespace), login as `rtu-demo` through Keycloak and the costs report through the gateway return the demo's 104,863.78 per cluster for October.
+
 ## Result after the fix (2026-11-28, `ephemeral-grnfft`, image `pr-6425-33c4f65`)
 
 | | October | November (to the 28th) |
