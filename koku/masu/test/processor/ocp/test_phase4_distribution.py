@@ -1418,6 +1418,7 @@ class TestBreakdownMonthlyRatesRTU(_ReportPeriodMixin, MasuTestCase):
     """
 
     PROJECT = "breakdown-monthly-proj"
+    OTHER_PROJECT = "breakdown-monthly-proj-2"
     NODE = "breakdown-monthly-node"
 
     def setUp(self):
@@ -1489,6 +1490,40 @@ class TestBreakdownMonthlyRatesRTU(_ReportPeriodMixin, MasuTestCase):
                 monthly_cost_type="worker_distributed",
                 distributed_cost=Decimal("-8"),
             ),
+            # Distribution also writes rows that net to zero: a pair on the source namespace (unnamed,
+            # as the worker distribution writes them) and a pair across two projects.
+            dict(
+                namespace="Worker unallocated",
+                custom_name="",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("3"),
+            ),
+            dict(
+                namespace="Worker unallocated",
+                custom_name="",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("-3"),
+            ),
+            dict(
+                namespace=self.PROJECT,
+                custom_name="cluster-month",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("-2"),
+            ),
+            dict(
+                namespace=self.OTHER_PROJECT,
+                custom_name="cluster-month",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("2"),
+            ),
         ]
         with schema_context(self.schema):
             RatesToUsage.objects.filter(source_uuid=self.provider_uuid, usage_start=self.day).delete()
@@ -1538,6 +1573,21 @@ class TestBreakdownMonthlyRatesRTU(_ReportPeriodMixin, MasuTestCase):
         """Distributed rows are overhead only: no project leaf carries a distribution type."""
         rate_types = {row.cost_model_rate_type for row in self._breakdown(depth=4, top_category="project")}
         self.assertFalse(rate_types & {"worker_distributed", "platform_distributed", "gpu_distributed"}, rate_types)
+
+    def test_overhead_is_the_net_distributed_cost_of_projects(self):
+        """Overhead leaves hold what each project received, net: nothing from the source namespace."""
+        leaves = {
+            (row.namespace, row.custom_name): row.distributed_cost
+            for row in self._breakdown(depth=5, top_category="overhead")
+        }
+        self.assertEqual(
+            leaves,
+            {
+                (self.PROJECT, "node-month"): Decimal("8"),
+                (self.PROJECT, "cluster-month"): Decimal("-2"),
+                (self.OTHER_PROJECT, "cluster-month"): Decimal("2"),
+            },
+        )
 
 
 # ---------------------------------------------------------------------------
