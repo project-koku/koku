@@ -18,12 +18,22 @@ oc --context eph -n $NS exec -i "$DB" -- psql -d koku < dev/rtu-hardening/epheme
 
 `dev/rtu-hardening/ephemeral/testdata.sh verify` shows the tenant, the latest migration, the `rates_to_usage` constraints, RTU rows per source and month, and `rate_id` on distributed rows.
 
-## Result (2026-11-28, `ephemeral-grnfft`, image `pr-6425-3468c5e`)
+## Result after the fix (2026-11-28, `ephemeral-grnfft`, image `pr-6425-e014047`)
 
 | | October | November (to the 28th) |
 |---|---|---|
 | RTU rows per cluster | 23,622 | 21,140 |
 | RTU cost = daily summary cost = costs API total | 104,863.78 | 95,631.91 |
+| Cost breakdown root, both clusters | **104,863.78** | 87,229.13 |
+
+October adds up to the cent. November lacks exactly the cluster's GPU unallocated cost (8,402.78): it is distributed only for a complete month, on the 2nd of the next one, so in the current month it is on no project yet (open question: where the tree shows it).
+
+Fixed on the branch by `Include monthly rates in the OCP cost breakdown` and `Count the net distributed cost of projects in the OCP cost breakdown` (tests: `TestBreakdownMonthlyRatesRTU`).
+
+## Result before the fix (image `pr-6425-3468c5e`)
+
+| | October | November (to the 28th) |
+|---|---|---|
 | Cost breakdown total (`total_cost` root), cluster A | 60,789.67 | 46,375.23 |
 
-The cost breakdown does not add up to the cluster's cost. `reporting_ocp_cost_breakdown_p.sql` takes rows with a `monthly_cost_type` only for their positive `distributed_cost` (step 2), and excludes them from the project leaves (step 1, `monthly_cost_type IS NULL`). `monthly_cost_type` holds both distribution types (`platform_distributed`, ...) and real monthly costs (`Node`, `Cluster`, `PVC`, `OCP_VM`, `Tag`), so the own cost of every monthly rate never reaches the breakdown (cluster A, October: 76,238.07, of which the GPU monthly tag rate is 55,053.57), and neither do the negative rows distribution writes for the cost it moves. Same SQL on `main` (since #6163) and in #6102; RTU flag only.
+The cost breakdown did not add up to the cluster's cost. `reporting_ocp_cost_breakdown_p.sql` takes rows with a `monthly_cost_type` only for their positive `distributed_cost` (step 2), and excludes them from the project leaves (step 1, `monthly_cost_type IS NULL`). `monthly_cost_type` holds both distribution types (`platform_distributed`, ...) and real monthly costs (`Node`, `Cluster`, `PVC`, `OCP_VM`, `Tag`), so the own cost of every monthly rate never reaches the breakdown (cluster A, October: 76,238.07, of which the GPU monthly tag rate is 55,053.57), and neither do the negative rows distribution writes for the cost it moves. Same SQL on `main` (since #6163) and in #6102; RTU flag only. With monthly rates included, a second error showed (root 119,941.43): overhead summed every positive distributed row, including rows on the source namespaces and without the negative rows on projects.
