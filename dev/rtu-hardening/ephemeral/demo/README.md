@@ -41,7 +41,7 @@ NS=$NS python3 dev/rtu-hardening/ephemeral/demo/ui_numbers.py rtu-demo 2026-10 r
 
 1. **Explorer, group by cluster, October** (`/openshift/cost-management/explorer`): `rtu-cluster-a` and `rtu-cluster-b` each **104,863.78**. That is the breakdown tree's root (`layers.sql`), and the sum of `rates_to_usage` for the cluster.
 2. **Explorer, group by project, cluster A**: the projects' own cost. With **Cost distribution** set to "Distribute through cost models", a project's cost also holds what distribution moved to it. `llm-training` 27,541.43 own, 32,066.99 with distribution; `London` 10,347.85 / 16,461.23. The platform and unallocated namespaces (`GPU unallocated` 9,166.67 own, `Worker unallocated` 4,530.85, `Platform unallocated` 3,789.19) come to 0.00 with distribution: their cost is now the projects'.
-3. **A project's details page** (click `London`): the cost overview and the **Overhead cost breakdown** card split the 16,461.23. The tree shows the same split per rate:
+3. **A project's details page**: **OpenShift** in the navigation (`/openshift/cost-management/ocp`), group by **Project**, date range **Last month** (October), click **London**. That opens `/ocp/breakdown?group_by[project]=London&id=London` on the **Cost Overview** tab; its cost breakdown card is a **Sankey diagram** (own cost into usage and markup, overhead into platform, worker and GPU distributed), with the **Overhead cost breakdown** card next to it. Together they split the 16,461.23. The tree shows the same split per rate:
 
    ```bash
    oc --context eph -n $NS exec -i "$DB" -- psql -d koku -v project="'London'" -v cluster="'RTU cluster A'" \
@@ -58,7 +58,9 @@ NS=$NS python3 dev/rtu-hardening/ephemeral/demo/ui_numbers.py rtu-demo 2026-10 r
 
 4. **November** (current month): the GPU distribution has not run yet (it runs for a complete month, on the 2nd of the next one), so `GPU unallocated` still holds its 8,402.78 in the UI and is a project leaf in the tree; both still add up to the cluster's 95,631.91.
 
-The UI has no per-rate view yet: the breakdown API is #6102 and its UI COST-7321. Step 3's SQL is the per-rate view until then.
+**Where RTU shows.** The screens show the same numbers as without RTU: RTU changes how costs are computed and stored (one `rates_to_usage` row per rate, project, node and day, distributed rows included), not what the existing pages display. Equal totals are the point to show in the UI; the new information, the split by rate, is in the database until the breakdown has an API and a page.
+
+**Not in the UI yet.** The design (`docs/architecture/cost-breakdown/api-and-frontend.md`, "Tab Restructuring") keeps the Sankey unchanged (it reads the costs report totals) and adds a breakdown table next to it (widget `costBreakdownTable`, flat or tree, PatternFly `TreeView`), fed by the breakdown API: the API is #6102 (draft), the UI COST-7321 (Backlog). Step 3's SQL is that table until then. The Explorer has stacked bars only.
 
 ## Result after the fix (2026-11-28, `ephemeral-grnfft`, image `pr-6425-33c4f65`)
 
