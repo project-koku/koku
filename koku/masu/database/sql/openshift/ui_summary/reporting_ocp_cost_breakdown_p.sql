@@ -115,14 +115,23 @@ SELECT
          WHEN r.cost_model_rate_type = 'Infrastructure' THEN 'infrastructure'
          ELSE 'usage_cost' END
 FROM {{schema | sqlsafe}}.rates_to_usage r
+LEFT JOIN {{schema | sqlsafe}}.reporting_ocp_cost_category cc
+    ON r.cost_category_id = cc.id
 WHERE r.usage_start >= {{start_date}}::date
     AND r.usage_start <= {{end_date}}::date
     AND r.source_uuid = {{source_uuid}}::uuid
-    AND r.monthly_cost_type IS NOT NULL
-    AND r.distributed_cost > 0
+    AND r.monthly_cost_type IN (
+        'worker_distributed', 'platform_distributed', 'gpu_distributed',
+        'unattributed_storage', 'unattributed_network'
+    )
+    -- What the projects of Step 1 received, net: distribution also writes negative rows on projects,
+    -- and rows on the source namespaces (Platform, the unallocated ones), whose own cost Step 1 leaves out.
+    AND (r.cost_category_id IS NULL OR cc.name != 'Platform')
+    AND r.namespace NOT IN ('Worker unallocated', 'Storage unattributed', 'Network unattributed', 'GPU unallocated')
 GROUP BY r.usage_start, r.source_uuid, r.cluster_id,
          r.namespace, r.node, r.custom_name, r.metric_type,
          r.cost_model_rate_type, r.monthly_cost_type
+HAVING SUM(r.distributed_cost) != 0
 ;
 
 -- Step 3: Depth 4 -- aggregate depth 5 overhead leaves by distribution type + breakdown category
