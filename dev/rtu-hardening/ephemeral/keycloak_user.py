@@ -1,7 +1,7 @@
 """Keycloak admin helper for an ephemeral namespace. Reads credentials from the namespace secret; never prints them.
 
-  NS=<namespace> python3 keycloak_user.py show jdoe                    # attribute names and non-secret values of a user
-  NS=<namespace> python3 keycloak_user.py create <user> <org_id>       # user in the data's org, copying jdoe's attribute set
+  NS=<namespace> python3 keycloak_user.py show jdoe               # attribute names and non-secret values
+  NS=<namespace> python3 keycloak_user.py create <user> <org_id>  # user in the data's org, jdoe's attributes
 """
 import base64
 import json
