@@ -18,17 +18,17 @@ oc --context eph -n $NS exec -i "$DB" -- psql -d koku < dev/rtu-hardening/epheme
 
 `dev/rtu-hardening/ephemeral/testdata.sh verify` shows the tenant, the latest migration, the `rates_to_usage` constraints, RTU rows per source and month, and `rate_id` on distributed rows.
 
-## Result after the fix (2026-11-28, `ephemeral-grnfft`, image `pr-6425-e014047`)
+## Result after the fix (2026-11-28, `ephemeral-grnfft`, image `pr-6425-33c4f65`)
 
 | | October | November (to the 28th) |
 |---|---|---|
 | RTU rows per cluster | 23,622 | 21,140 |
 | RTU cost = daily summary cost = costs API total | 104,863.78 | 95,631.91 |
-| Cost breakdown root, both clusters | **104,863.78** | 87,229.13 |
+| Cost breakdown root, both clusters | **104,863.78** | **95,631.91** |
 
-October adds up to the cent. November lacks exactly the cluster's GPU unallocated cost (8,402.78): it is distributed only for a complete month, on the 2nd of the next one, so in the current month it is on no project yet (open question: where the tree shows it).
+Both months add up to the cent. In November the GPU distribution has not run yet (it runs only for a complete month, on the 2nd of the next one), so `GPU unallocated` is a project leaf (`gpu_cost_per_month-Infrastructure-nvidia`, 8,402.78); in October it was distributed and is overhead.
 
-Fixed on the branch by `Include monthly rates in the OCP cost breakdown` and `Count the net distributed cost of projects in the OCP cost breakdown` (tests: `TestBreakdownMonthlyRatesRTU`).
+Fixed on the branch by `Include monthly rates in the OCP cost breakdown`, `Count the net distributed cost of projects in the OCP cost breakdown` and `Keep undistributed source namespaces in the OCP cost breakdown` (tests: `TestBreakdownMonthlyRatesRTU`; rules: `docs/architecture/cost-breakdown/sql-pipeline.md`, "What the tree counts"). Intermediate result with only the first two (`pr-6425-e014047`): November 87,229.13, short by that GPU cost.
 
 ## Result before the fix (image `pr-6425-3468c5e`)
 
