@@ -449,3 +449,12 @@ Reproduced the Postgres error (`character varying = uuid`) only with a raw `uuid
 ## Rebuild 2026-11-28
 
 Rebased onto `main` `2d9e22f0a` (13 new commits, including #6455 and #6459). The branch's earlier copy of #6455 (`dcc7cfbb8`) now keeps only its work-log edits: its code is `main`'s merged #6455 (S10: reword that commit). The async-delete commit conflicted only on imports in `price_list_manager.py`. Code against `main`: `cost_models` carries only the RTU async cleanup. Tests: 1594; the known order-dependent failures, plus `test_remove_stale_tenant`, which also fails on plain `main` locally (not this branch).
+
+## Prior art: breakdown prototype (February 2026)
+
+A vibe-coded prototype of the cost breakdown, API and UI tree table, about 9 months before the RTU demo (2026-11-28):
+
+- koku: [`pgarciaq/koku@pgarciaq-prd04-cost-breakdown-tabletree`](https://github.com/pgarciaq/koku/tree/pgarciaq-prd04-cost-breakdown-tabletree), last commit `a34bc81b4` (2026-02-25, "docs(prd04): document Cost Details tree table in PRD, DD, and test plan"); earlier branch without the tree table: `pgarciaq-prd04-cost-breakdown` (`f5c54844f`, 2026-02-20).
+- koku-ui: [`pgarciaq/koku-ui@pgarciaq-prd04-cost-breakdown-ui-tabletree`](https://github.com/pgarciaq/koku-ui/tree/pgarciaq-prd04-cost-breakdown-ui-tabletree), last commit `a7b90913b` (2026-02-26, "fix(breakdown): respect costDistribution in Cost Details tree table").
+
+The productized path is #6102 (breakdown API, draft) and COST-7321 (UI, Backlog).
