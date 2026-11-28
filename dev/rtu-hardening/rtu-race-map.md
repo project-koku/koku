@@ -450,6 +450,13 @@ Reproduced the Postgres error (`character varying = uuid`) only with a raw `uuid
 
 Rebased onto `main` `2d9e22f0a` (13 new commits, including #6455 and #6459). The branch's earlier copy of #6455 (`dcc7cfbb8`) now keeps only its work-log edits: its code is `main`'s merged #6455 (S10: reword that commit). The async-delete commit conflicted only on imports in `price_list_manager.py`. Code against `main`: `cost_models` carries only the RTU async cleanup. Tests: 1594; the known order-dependent failures, plus `test_remove_stale_tenant`, which also fails on plain `main` locally (not this branch).
 
+## Cost breakdown in the UI: where it is tracked (2026-11-28)
+
+- Epic: [COST-7249](https://redhat.atlassian.net/browse/COST-7249) "Cost breakdown for OpenShift price list costs" (To Do). The RTU pipeline and this hardening branch are its backend.
+- UI: [COST-7321](https://redhat.atlassian.net/browse/COST-7321) "UI: Cost breakdown for OpenShift price list costs" (Backlog, Dan Labrecque). No branch or PR yet: koku-ui `main` calls no breakdown endpoint.
+- Backend, still open under the epic: [COST-7346](https://redhat.atlassian.net/browse/COST-7346) (data model, SQL pipeline), docs [COST-7322](https://redhat.atlassian.net/browse/COST-7322); the API is [#6102](https://github.com/project-koku/koku/pull/6102) (draft, `GET /api/cost-management/v1/breakdown/openshift/cost/`; its migration is also numbered 0355 and it changes the breakdown SQL this branch fixed).
+- What the UI has today (koku-ui `main`): the cost breakdown Sankey and the "Overhead cost breakdown" card on a project's details page, from the costs report totals. RTU fills those totals; the per-rate split needs the API and the COST-7321 table (`docs/architecture/cost-breakdown/api-and-frontend.md`, "Tab Restructuring").
+
 ## Prior art: breakdown prototype (February 2026)
 
 A vibe-coded prototype of the cost breakdown, API and UI tree table, about 9 months before the RTU demo (2026-11-28):
