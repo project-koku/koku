@@ -15,7 +15,7 @@ from providers.events.provider import resolve_events_endpoint
 
 LOG = logging.getLogger(__name__)
 
-MAX_DATES_PER_REQUEST = 366
+MAX_DATES_PER_REQUEST = 7
 
 
 class EventsReportDownloaderError(Exception):
