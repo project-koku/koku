@@ -2324,8 +2324,8 @@ class OCPCostBreakdownTreeBuilderTest(IamTestCase):
     regression test that guarantees the SQL never feeds colliding paths in).
     """
 
-    def test_build_tree_collapses_rows_with_duplicate_path(self):
-        """_build_tree keys nodes by `path`; duplicate paths silently overwrite."""
+    def test_build_tree_merges_rows_with_duplicate_path(self):
+        """_build_tree keys nodes by `path`; rows sharing one are merged and their costs summed, not lost."""
         rows = [
             {"path": "total_cost", "parent_path": "", "depth": 1, "cost_value": 200.0},
             {
@@ -2344,12 +2344,9 @@ class OCPCostBreakdownTreeBuilderTest(IamTestCase):
             },
         ]
         tree = OCPCostBreakdownView._build_tree(rows)
-        self.assertEqual(
-            len(tree["children"]),
-            1,
-            "The second row with a duplicate path should silently overwrite the first",
-        )
-        self.assertEqual(tree["children"][0]["namespace"], "ns-b")
+        self.assertEqual(len(tree["children"]), 1, "Rows sharing a path are one node")
+        self.assertEqual(tree["children"][0]["cost_value"], 200.0, "The merged node holds both rows' cost")
+        self.assertEqual(tree["cost_value"], 200.0)
 
     def test_build_tree_preserves_siblings_with_unique_paths(self):
         """With unique paths (the post-fix shape), both siblings survive."""
@@ -2374,3 +2371,151 @@ class OCPCostBreakdownTreeBuilderTest(IamTestCase):
         self.assertEqual(len(tree["children"]), 2)
         namespaces = {child["namespace"] for child in tree["children"]}
         self.assertEqual(namespaces, {"ns-a", "ns-b"})
+
+
+class OCPCostBreakdownTotalsTest(MasuTestCase):
+    """The breakdown API adds up like the cluster's cost: per date bucket, once, and for a project.
+
+    Seeds a consistent tree for two days of last month (each day: root 100 = project 70 + overhead 30;
+    project leaves ns-a 50 and ns-b 20; one overhead leaf, ns-a 30 distributed). Found in an
+    ephemeral demo (2026-11-29): a monthly tree showed one day's root, meta.total counted every
+    level of the tree, and a tree filtered by project was empty.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.first_day = self.dh.last_month_start.date()
+        self.second_day = self.first_day + datetime.timedelta(days=1)
+        with tenant_context(self.tenant):
+            OCPCostUIBreakDownP.objects.all().delete()
+        for day in (self.first_day, self.second_day):
+            self._seed_day(day)
+
+    def _row(self, day, **fields):
+        row = {
+            "usage_start": day,
+            "usage_end": day,
+            "source_uuid_id": self.ocp_provider_uuid,
+            "cluster_id": self.ocp_cluster_id,
+            "cluster_alias": self.ocp_cluster_id,
+            "raw_currency": "USD",
+            "metric_type": "aggregate",
+            "custom_name": "",
+        }
+        row.update(fields)
+        with tenant_context(self.tenant):
+            OCPCostUIBreakDownP.objects.create(**row)
+
+    def _aggregate(self, day, path, parent_path, depth, top_category, cost_value=None, distributed_cost=None):
+        self._row(
+            day,
+            namespace=None,
+            node=None,
+            path=path,
+            parent_path=parent_path,
+            depth=depth,
+            top_category=top_category,
+            breakdown_category=path.split(".")[-1],
+            cost_value=cost_value,
+            distributed_cost=distributed_cost,
+        )
+
+    def _seed_day(self, day):
+        self._aggregate(day, "total_cost", "", 1, "total", Decimal("70"), Decimal("30"))
+        self._aggregate(day, "project", "total_cost", 2, "project", Decimal("70"))
+        self._aggregate(day, "project.usage_cost", "project", 3, "project", Decimal("70"))
+        self._aggregate(day, "overhead", "total_cost", 2, "overhead", None, Decimal("30"))
+        self._aggregate(day, "overhead.platform_distributed", "overhead", 3, "overhead", None, Decimal("30"))
+        self._aggregate(
+            day,
+            "overhead.platform_distributed.usage_cost",
+            "overhead.platform_distributed",
+            4,
+            "overhead",
+            None,
+            Decimal("30"),
+        )
+        for namespace, cost in (("ns-a", Decimal("50")), ("ns-b", Decimal("20"))):
+            self._row(
+                day,
+                namespace=namespace,
+                node="node-1",
+                custom_name="cpu",
+                metric_type="cpu",
+                cost_model_rate_type="Supplementary",
+                path=f"project.usage_cost.{namespace}.node-1.cpu",
+                parent_path="project.usage_cost",
+                depth=4,
+                top_category="project",
+                breakdown_category="usage_cost",
+                cost_value=cost,
+            )
+        self._row(
+            day,
+            namespace="ns-a",
+            node="node-1",
+            custom_name="node",
+            metric_type="cpu",
+            cost_model_rate_type="platform_distributed",
+            path="overhead.platform_distributed.usage_cost.ns-a.node-1.node",
+            parent_path="overhead.platform_distributed.usage_cost",
+            depth=5,
+            top_category="overhead",
+            breakdown_category="usage_cost",
+            distributed_cost=Decimal("30"),
+        )
+
+    def _get(self, **params):
+        query = {
+            "start_date": self.first_day.isoformat(),
+            "end_date": self.second_day.isoformat(),
+            "filter[resolution]": "monthly",
+            "filter[cluster]": self.ocp_cluster_id,
+            **params,
+        }
+        response = APIClient().get(f"{reverse('ocp-cost-breakdown')}?{urlencode(query)}", **self.headers)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return response.data
+
+    @staticmethod
+    def _cost(node):
+        return Decimal(str(node.get("cost_value") or 0)) + Decimal(str(node.get("distributed_cost") or 0))
+
+    def _find(self, node, path):
+        if node.get("path") == path:
+            return node
+        for child in node.get("children", []):
+            if found := self._find(child, path):
+                return found
+        return None
+
+    def test_monthly_tree_sums_the_days(self):
+        """One tree for the month: the root and every node hold both days, parents the sum of their children."""
+        data = self._get(view="tree")
+        trees = [group["tree"] for group in data["data"]]
+        self.assertEqual(len(trees), 1)
+        root = trees[0]
+        self.assertEqual(root["path"], "total_cost")
+        self.assertEqual(self._cost(root), Decimal("200"))
+        self.assertEqual(self._cost(self._find(root, "project")), Decimal("140"))
+        self.assertEqual(self._cost(self._find(root, "overhead")), Decimal("60"))
+        self.assertEqual(self._cost(self._find(root, "project.usage_cost.ns-a.node-1.cpu")), Decimal("100"))
+
+    def test_meta_total_counts_each_cost_once(self):
+        """meta.total is the cost of the leaves, not of every level of the tree."""
+        for view in ("flat", "tree"):
+            with self.subTest(view=view):
+                total = self._get(view=view)["meta"]["total"]
+                self.assertEqual(Decimal(str(total["cost_value"])), Decimal("140"))
+                self.assertEqual(Decimal(str(total["distributed_cost"])), Decimal("60"))
+
+    def test_project_tree_is_the_projects_leaves(self):
+        """A tree filtered by project has a root: the project's own leaves, rolled up."""
+        data = self._get(view="tree", **{"filter[project]": "ns-a"})
+        root = data["data"][0]["tree"]
+        self.assertEqual(root.get("path"), "total_cost")
+        self.assertEqual(self._cost(root), Decimal("160"))
+        self.assertEqual(self._cost(self._find(root, "project")), Decimal("100"))
+        self.assertEqual(self._cost(self._find(root, "overhead.platform_distributed")), Decimal("60"))
+        total = data["meta"]["total"]
+        self.assertEqual(Decimal(str(total["cost_value"])) + Decimal(str(total["distributed_cost"])), Decimal("160"))

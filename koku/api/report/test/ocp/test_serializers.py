@@ -1160,8 +1160,8 @@ class OCPCostBreakdownTreeBuilderTest(TestCase):
         self.assertIn("tree", data[0])
         self.assertNotIn("tree", data[1])
 
-    def test_build_tree_duplicate_paths_last_wins(self):
-        """When duplicate paths exist, last item's data should be used."""
+    def test_build_tree_duplicate_paths_are_summed(self):
+        """Rows sharing a path are one node holding their sum (e.g. two days of a monthly bucket)."""
         from api.report.ocp.view import OCPCostBreakdownView
 
         values = [
@@ -1169,10 +1169,10 @@ class OCPCostBreakdownTreeBuilderTest(TestCase):
             {"path": "total_cost", "parent_path": "", "depth": 1, "cost_value": 200},
         ]
         tree = OCPCostBreakdownView._build_tree(values)
-        self.assertEqual(tree["cost_value"], 200)
+        self.assertEqual(tree["cost_value"], 300)
 
-    def test_build_tree_orphan_nodes_excluded(self):
-        """Nodes whose parent_path is not in the set should not appear in any children list."""
+    def test_build_tree_orphan_nodes_are_rolled_up(self):
+        """A leaf whose parent row is missing keeps its cost: the parent is derived from the path."""
         from api.report.ocp.view import OCPCostBreakdownView
 
         values = [
@@ -1180,7 +1180,9 @@ class OCPCostBreakdownTreeBuilderTest(TestCase):
             {"path": "orphan.child", "parent_path": "nonexistent", "depth": 3, "cost_value": 10},
         ]
         tree = OCPCostBreakdownView._build_tree(values)
-        self.assertEqual(tree["children"], [])
+        self.assertEqual(tree["cost_value"], 10)
+        self.assertEqual([child["path"] for child in tree["children"]], ["nonexistent"])
+        self.assertEqual(tree["children"][0]["children"][0]["path"], "orphan.child")
 
     def test_build_tree_single_root_only(self):
         """A single depth-1 node returns correctly with empty children."""
