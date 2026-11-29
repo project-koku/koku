@@ -350,6 +350,19 @@ blocking). Both mechanisms are independent and complementary.
 
 ---
 
+## Open Gaps Found in Implementation (2026-11-29)
+
+Found while demoing the breakdown API and a UI tree table in an ephemeral environment. Not
+covered by the design above; open until fixed.
+
+| Gap | Effect | Proposed fix |
+|-----|--------|--------------|
+| **Currency.** The API does no currency conversion. The `cost_breakdown` provider map sums `cost_value` and `distributed_cost` as stored (cost model currency), while `meta.currency` reports the requested currency. The design does not specify currency; the QE plan expects conversion (BD-33); no test covers it. | Wrong amounts under the wrong currency label whenever the cost model currency differs from the requested one; totals disagree with the costs report and the Sankey. | Multiply the sums and `meta.total` by the handler's `exchange_rate` (keyed on `source_uuid` and month, both columns of the table); a two-currency test implementing BD-33. Not the table's `raw_currency`, which is the cloud bill's currency. See [api-and-frontend.md](./api-and-frontend.md), "How the API adds up". |
+| **Depth filter.** `filter[depth]` is an exact match on the stored depth. The tree is built from the leaves, so filtering by a depth above the leaves returns a root with no children. | Callers cannot ask for "the top N levels". | Replace it with a maximum depth that prunes the built tree (and the flattened view) after the sums. Leaves sit at depth 4 (project) and 5 (overhead), so define whether the limit is a plain depth. |
+| **Raw cost by service.** The data model defines a `project.raw_cost` level (cloud services such as AmazonEC2), and the PRD04 mockups show it. `reporting_ocp_cost_breakdown_p.sql` never writes it: RTU covers cost model rates, not OCP-on-cloud raw cost. | OCP on AWS, Azure and GCP: the tree has no raw cost, so it does not match the infrastructure cost the costs report shows for those clusters. | Decide whether raw cost belongs in the breakdown (a new source for the SQL, from the OCP-on-cloud summaries) or is out of scope, and update the design either way. |
+
+---
+
 ## Changelog
 
 | Version | Date | Summary |
@@ -361,3 +374,4 @@ blocking). Both mechanisms are independent and complementary.
 | v1.4 | 2026-04-03 | Concern 5 marked RESOLVED per tech lead decision: Option 1 is non-negotiable, remove Option 2 fallback language. Clarify Gap B wording ("not automatically rebuilt" instead of "permanently lost") and soften Gap C implementation estimate ("multiple call sites" instead of fixed count). |
 | v2.0 | 2026-04-03 | All concerns resolved. Concern 3 Gaps A-F closed with conservative defaults: diff-based `_sync_rate_table()` with `custom_name` fallback (B), `rate_id` on `RateSerializer` + `to_representation()` (A), ownership validation (D), delete→update→create ordering (E), `COST_AFFECTING_FIELDS` classification (F), scoped recalc deferred (C). Pseudocode added to `api-and-frontend.md`. No open concerns remain. |
 | v2.1 | 2026-11-04 | Concern 3: `rate_id` in API payloads superseded — not exposed in either direction (FedRAMP CM-7, least functionality; no consumer needs it). `custom_name` is the rate identity; rename = delete + create. See [api-and-frontend.md](./api-and-frontend.md#rateserializer--custom_name-no-rate_id). |
+| v2.2 | 2026-11-29 | Open gaps found in implementation: currency conversion, depth filter, raw cost by service. |
