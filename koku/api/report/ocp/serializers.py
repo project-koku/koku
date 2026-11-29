@@ -575,7 +575,7 @@ class OCPCostBreakdownOrderBySerializer(OrderSerializer):
 class OCPCostBreakdownFilterSerializer(BaseFilterSerializer):
     """Serializer for cost breakdown filter parameters."""
 
-    _opfields = ("cluster", "project", "node", "path", "depth", "top_category")
+    _opfields = ("cluster", "project", "node", "path", "depth", "max_depth", "top_category")
 
     cluster = StringOrListField(child=serializers.CharField(), required=False)
     project = StringOrListField(child=serializers.CharField(), required=False)
@@ -584,7 +584,12 @@ class OCPCostBreakdownFilterSerializer(BaseFilterSerializer):
     # which may contain spaces, so a client can round-trip a `path` value from a response
     # into this filter. Injection characters remain blocked.
     path = StringOrListField(child=serializers.RegexField(r"^[a-zA-Z0-9_.\- ]+$", max_length=200), required=False)
+    # Exact depth of the stored rows (flat view only: the tree is built from the leaves, which this
+    # filter would drop).
     depth = StringOrListField(child=serializers.IntegerField(min_value=1, max_value=5), required=False)
+    # Levels of the tree to return, counted from the root (1): the tree is built from all the leaves
+    # and cut below this level, so the costs still add up. Applies to both views.
+    max_depth = serializers.IntegerField(min_value=1, max_value=5, required=False)
     top_category = StringOrListField(
         child=serializers.ChoiceField(choices=(("project", "project"), ("overhead", "overhead"), ("total", "total"))),
         required=False,
@@ -621,3 +626,12 @@ class OCPCostBreakdownQueryParamSerializer(ReportQueryParamSerializer):
                     data[key] = _strip_tag_keys_from_param_dict(data[key])
             kwargs = {**kwargs, "data": data}
         super().__init__(*args, **kwargs)
+
+    def validate(self, data):
+        """Reject filter[depth] with the tree view: it drops the leaves the tree is built from."""
+        data = super().validate(data)
+        if data.get("view") == "tree" and data.get("filter", {}).get("depth"):
+            raise serializers.ValidationError(
+                {"filter": "filter[depth] applies to the flat view only; use filter[max_depth] with view=tree."}
+            )
+        return data

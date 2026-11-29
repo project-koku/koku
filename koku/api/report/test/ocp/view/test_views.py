@@ -11,9 +11,12 @@ from urllib.parse import quote_plus
 from urllib.parse import urlencode
 
 from dateutil import relativedelta
+from django.db.models import Case
 from django.db.models import Count
+from django.db.models import DecimalField
 from django.db.models import Sum
 from django.db.models import Value
+from django.db.models import When
 from django.http import HttpRequest
 from django.http import QueryDict
 from django.urls import reverse
@@ -29,6 +32,7 @@ from api.models import User
 from api.provider.models import Provider
 from api.query_handler import TruncDayString
 from api.report.ocp.provider_map import OCPProviderMap
+from api.report.ocp.query_handler import OCPReportQueryHandler
 from api.report.ocp.serializers import CostBreakdownFlatItemSerializer
 from api.report.ocp.serializers import CostBreakdownTreeNodeSerializer
 from api.report.ocp.view import OCPCostBreakdownView
@@ -2519,3 +2523,79 @@ class OCPCostBreakdownTotalsTest(MasuTestCase):
         self.assertEqual(self._cost(self._find(root, "overhead.platform_distributed")), Decimal("60"))
         total = data["meta"]["total"]
         self.assertEqual(Decimal(str(total["cost_value"])) + Decimal(str(total["distributed_cost"])), Decimal("160"))
+
+    def test_max_depth_cuts_the_tree_and_keeps_the_sums(self):
+        """filter[max_depth]=2: the root and its two children, with the sums of all the leaves."""
+        root = self._get(view="tree", **{"filter[max_depth]": "2"})["data"][0]["tree"]
+        self.assertEqual(self._cost(root), Decimal("200"))
+        self.assertEqual([child["path"] for child in root["children"]], ["overhead", "project"])
+        self.assertEqual(self._cost(self._find(root, "project")), Decimal("140"))
+        self.assertEqual(self._cost(self._find(root, "overhead")), Decimal("60"))
+        self.assertTrue(all(child["children"] == [] for child in root["children"]))
+
+    def test_max_depth_for_a_project_rolls_up_its_leaves(self):
+        """A project tree cut to three levels still adds up: its inner rows are derived from its leaves."""
+        root = self._get(view="tree", **{"filter[project]": "ns-a", "filter[max_depth]": "3"})["data"][0]["tree"]
+        self.assertEqual(self._cost(root), Decimal("160"))
+        self.assertEqual(self._cost(self._find(root, "project.usage_cost")), Decimal("100"))
+        self.assertEqual(self._cost(self._find(root, "overhead.platform_distributed")), Decimal("60"))
+        self.assertIsNone(self._find(root, "project.usage_cost.ns-a.node-1.cpu"))
+
+    def test_max_depth_flat_lists_the_cut_tree(self):
+        """The flat view with filter[max_depth] lists the cut tree's nodes, once each, with their sums."""
+        data = self._get(view="flat", **{"filter[max_depth]": "3"})
+        rows = [row for group in data["data"] for row in group["values"]]
+        self.assertEqual(
+            [row["path"] for row in rows],
+            ["total_cost", "overhead", "overhead.platform_distributed", "project", "project.usage_cost"],
+        )
+        costs = {row["path"]: self._cost(row) for row in rows}
+        self.assertEqual(costs["total_cost"], Decimal("200"))
+        self.assertEqual(costs["project.usage_cost"], Decimal("140"))
+        self.assertEqual(costs["overhead.platform_distributed"], Decimal("60"))
+        self.assertTrue(all("children" not in row for row in rows))
+        total = data["meta"]["total"]
+        self.assertEqual(Decimal(str(total["cost_value"])) + Decimal(str(total["distributed_cost"])), Decimal("200"))
+
+    def test_exact_depth_is_rejected_with_the_tree_view(self):
+        """filter[depth] drops the leaves the tree is built from: the tree view asks for filter[max_depth]."""
+        query = urlencode({"view": "tree", "filter[depth]": "2"})
+        response = APIClient().get(f"{reverse('ocp-cost-breakdown')}?{query}", **self.headers)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("max_depth", str(response.data))
+
+    def test_costs_are_converted_to_the_requested_currency(self):
+        """Every amount and meta.total use the handler's exchange rate (QE plan BD-33).
+
+        The handler resolves the rate from the source's cost model currency per month; a rate of 2
+        for the test source stands in for it. Before the fix the breakdown summed the stored,
+        unconverted amounts while meta.currency named the requested currency.
+        """
+        rates = {
+            "exchange_rate": Case(
+                When(source_uuid=self.ocp_provider_uuid, then=Value(Decimal("2"))),
+                default=Value(Decimal("1")),
+                output_field=DecimalField(),
+            ),
+            "infra_exchange_rate": Value(Decimal("1"), output_field=DecimalField()),
+        }
+        with patch.object(OCPReportQueryHandler, "exchange_rate_annotation_dict", new=property(lambda _: rates)):
+            for view in ("flat", "tree"):
+                with self.subTest(view=view):
+                    data = self._get(view=view)
+                    total = data["meta"]["total"]
+                    self.assertEqual(Decimal(str(total["cost_value"])), Decimal("280"))
+                    self.assertEqual(Decimal(str(total["distributed_cost"])), Decimal("120"))
+                    if view == "tree":
+                        root = data["data"][0]["tree"]
+                        self.assertEqual(self._cost(root), Decimal("400"))
+                        leaf = self._find(root, "project.usage_cost.ns-a.node-1.cpu")
+                        self.assertEqual(self._cost(leaf), Decimal("200"))
+                    else:
+                        leaf = next(
+                            row
+                            for group in data["data"]
+                            for row in group["values"]
+                            if row["path"] == "project.usage_cost.ns-a.node-1.cpu"
+                        )
+                        self.assertEqual(self._cost(leaf), Decimal("200"))
