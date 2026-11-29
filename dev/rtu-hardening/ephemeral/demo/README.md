@@ -60,6 +60,15 @@ NS=$NS python3 dev/rtu-hardening/ephemeral/demo/ui_numbers.py rtu-demo 2026-10 r
 
 **Where RTU shows.** The screens show the same numbers as without RTU: RTU changes how costs are computed and stored (one `rates_to_usage` row per rate, project, node and day, distributed rows included), not what the existing pages display. Equal totals are the point to show in the UI; the new information, the split by rate, is in the database until the breakdown has an API and a page.
 
+**The breakdown API** (ported from #6102 onto this branch, with the totals and tree fixed): the per-rate split as JSON, through the gateway as `rtu-demo`:
+
+```bash
+NS=$NS PROJECT=London VIEW=tree dev/rtu-hardening/ephemeral/demo/breakdown_api.sh | python3 -m json.tool   # one project
+NS=$NS PROJECT=all VIEW=tree dev/rtu-hardening/ephemeral/demo/breakdown_api.sh | python3 -m json.tool      # the cluster
+```
+
+It calls `GET /api/cost-management/v1/breakdown/openshift/cost/?filter[cluster]=rtu-cluster-a&filter[project]=London&start_date=2026-10-01&end_date=2026-10-31&filter[resolution]=monthly&view=tree` (without `filter[project]` for the cluster); `VIEW=flat` gives the rows instead of the tree. Checked 2026-11-29 (image `pr-6425-db423e2`): the tree's root and `meta.total` are London 16,461.23 (project 10,347.85, overhead 6,113.38), cluster A 104,863.78 for October and 95,631.91 for November, cluster B 104,863.78: the same as the costs report and RTU.
+
 **Not in the UI yet.** The design (`docs/architecture/cost-breakdown/api-and-frontend.md`, "Tab Restructuring") keeps the Sankey unchanged (it reads the costs report totals) and adds a breakdown table next to it (widget `costBreakdownTable`, flat or tree, PatternFly `TreeView`), fed by the breakdown API: the API is #6102 (draft), the UI [COST-7321](https://redhat.atlassian.net/browse/COST-7321) (Backlog, no branch yet), both under the epic [COST-7249](https://redhat.atlassian.net/browse/COST-7249). Step 3's SQL is that table until then. The Explorer has stacked bars only.
 
 **Prior art: a vibe-coded prototype of the breakdown, February 2026** (about 9 months before this demo), API and UI tree table: [`pgarciaq/koku@pgarciaq-prd04-cost-breakdown-tabletree`](https://github.com/pgarciaq/koku/tree/pgarciaq-prd04-cost-breakdown-tabletree) (last commit `a34bc81b4`, 2026-02-25, "document Cost Details tree table in PRD, DD, and test plan"; an earlier branch without the tree table: `pgarciaq-prd04-cost-breakdown`) and [`pgarciaq/koku-ui@pgarciaq-prd04-cost-breakdown-ui-tabletree`](https://github.com/pgarciaq/koku-ui/tree/pgarciaq-prd04-cost-breakdown-ui-tabletree) (last commit `a7b90913b`, 2026-02-26, "respect costDistribution in Cost Details tree table").
