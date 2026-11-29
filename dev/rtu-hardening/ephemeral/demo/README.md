@@ -69,6 +69,8 @@ NS=$NS PROJECT=all VIEW=tree dev/rtu-hardening/ephemeral/demo/breakdown_api.sh |
 
 It calls `GET /api/cost-management/v1/breakdown/openshift/cost/?filter[cluster]=rtu-cluster-a&filter[project]=London&start_date=2026-10-01&end_date=2026-10-31&filter[resolution]=monthly&view=tree` (without `filter[project]` for the cluster); `VIEW=flat` gives the rows instead of the tree. Checked 2026-11-29 (image `pr-6425-db423e2`): the tree's root and `meta.total` are London 16,461.23 (project 10,347.85, overhead 6,113.38), cluster A 104,863.78 for October and 95,631.91 for November, cluster B 104,863.78: the same as the costs report and RTU.
 
+**Depth and currency** (image `pr-6425-7dbd10b`, checked 2026-11-29, London, October, both clusters): `filter[max_depth]=2` returns the root (32,925.10) with `project` 20,695.74 and `overhead` 12,229.36 and nothing below; `max_depth=4` 22 of the 38 nodes, same sums; the flat view with `max_depth=3` 7 rows, each path once; `filter[depth]` with `view=tree` is a 400. `currency=EUR`: root and `meta.total` 30,080.77 (project 18,907.87), equal to the costs report in EUR (own 18,907.87, with distribution 30,080.77).
+
 **The Cost details tab (UI).** A koku-ui demo build adds a **Cost details** tab to a project's, cluster's, or node's breakdown page: the tree above as an expandable table (one row per rate under each level, cost and share of the total). Branch `mpovolny/cost-breakdown-tree` on `martinpovolny/koku-ui`, draft [project-koku/koku-ui#5890](https://github.com/project-koku/koku-ui/pull/5890) (`[DO NOT MERGE]`, image builds only; [COST-7321](https://redhat.atlassian.net/browse/COST-7321)). Deploy it with the koku image:
 
 ```bash
