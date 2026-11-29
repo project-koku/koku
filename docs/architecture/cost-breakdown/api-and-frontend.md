@@ -383,6 +383,17 @@ Found in an ephemeral demo (2026-11-29), where a monthly tree showed one day's r
 counted every level (about 4 times the cluster's cost), and a tree filtered by project was empty.
 Tests: `OCPCostBreakdownTotalsTest` (`koku/api/report/test/ocp/view/test_views.py`).
 
+**Known gap: currency (open, 2026-11-29).** The breakdown does not convert currency. The OCP query
+handler annotates every report's rows with `exchange_rate` (cost model currency to the requested
+currency, per source and month: `exchange_rate_annotation_dict` in
+`koku/api/report/ocp/query_handler.py`), and the costs report multiplies by it
+(`cost_model_cost * exchange_rate` in `OCPProviderMap`). The `cost_breakdown` entry sums
+`cost_value` and `distributed_cost` as stored, in the cost model's currency, while `meta.currency`
+reports the requested currency. With a cost model currency other than the requested one, the
+breakdown shows unconverted amounts under the wrong currency, and its totals differ from the costs
+report and the Sankey above it. Fix before a UI uses the endpoint: multiply both sums (and the
+`meta.total` aggregates) by `exchange_rate`, with a test using two currencies.
+
 ### Serializers
 
 New serializers in `api/report/ocp/serializers.py` (or a new file):
