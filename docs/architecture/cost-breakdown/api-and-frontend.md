@@ -362,6 +362,27 @@ See PRD pages 22-25 for the nested `children` / `items` structure.
 }
 ```
 
+### How the API adds up
+
+The table holds every level of the tree, per day, cluster and (for the leaves) namespace and node.
+The per-rate leaves are the only rows with a namespace; the levels above them (`total_cost`,
+`project`, `overhead`, ...) belong to the cluster. The API (`OCPCostBreakdownView`, the
+`cost_breakdown` entry of `OCPProviderMap`) therefore:
+
+1. **Sums each path per date bucket.** `cost_value` and `distributed_cost` are sums, so a monthly
+   bucket holds one row per path, not one per day.
+2. **Totals from the leaves.** `meta.total` (not in the original design, added by #6102) sums the
+   leaves only, so each cost counts once: it equals the root's cost.
+3. **Builds the tree from the leaves.** Each inner node, the root included, holds the sum of its
+   leaves; inner nodes missing from the rows are derived from the path (drop the last segment; the
+   top level hangs under `total_cost`). A tree filtered by project or node is that selection's own
+   tree, as in the examples above (`"project": "my-namespace"` with its own `total_cost`), and
+   several clusters roll up into one root.
+
+Found in an ephemeral demo (2026-11-29), where a monthly tree showed one day's root, `meta.total`
+counted every level (about 4 times the cluster's cost), and a tree filtered by project was empty.
+Tests: `OCPCostBreakdownTotalsTest` (`koku/api/report/test/ocp/view/test_views.py`).
+
 ### Serializers
 
 New serializers in `api/report/ocp/serializers.py` (or a new file):
