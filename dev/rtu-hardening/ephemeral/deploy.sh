@@ -130,6 +130,12 @@ deploy)
     if [[ "${FRONTENDS:-}" == "true" ]]; then
         extra+=(--frontends true)
     fi
+    # UI_IMAGE_TAG=on-pr-<koku-ui commit> (with FRONTENDS=true): the cost management UI from a koku-ui PR's
+    # Konflux build instead of the app-interface one.
+    if [[ -n "${UI_IMAGE_TAG:-}" ]]; then
+        extra+=(--set-parameter "koku-ui-hccm/IMAGE=quay.io/redhat-user-workloads/cost-mgmt-dev-tenant/koku-ui-hccm")
+        extra+=(--set-parameter "koku-ui-hccm/IMAGE_TAG=${UI_IMAGE_TAG}")
+    fi
     bonfire process hccm \
         --source=appsre \
         --set-template-ref "koku=${SHA}" \
