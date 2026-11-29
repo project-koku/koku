@@ -378,29 +378,30 @@ The per-rate leaves are the only rows with a namespace; the levels above them (`
    top level hangs under `total_cost`). A tree filtered by project or node is that selection's own
    tree, as in the examples above (`"project": "my-namespace"` with its own `total_cost`), and
    several clusters roll up into one root.
+4. **Converts to the requested currency.** The stored amounts are in the cost model's currency.
+   The OCP query handler annotates every row with `exchange_rate` (cost model currency to the
+   requested currency, per source and month: `exchange_rate_annotation_dict` in
+   `koku/api/report/ocp/query_handler.py`), as for the costs report; the breakdown's sums and
+   `meta.total` multiply by it, so they agree with the costs report and the Sankey, and
+   `meta.currency` names the currency they are in. The table's `raw_currency` (copied from the
+   daily summary) is the cloud bill's currency, not the cost model's, and is not used.
+5. **Cuts the tree after summing it.** `filter[max_depth]=N` returns the levels down to N, counted
+   from the root (1 `total_cost`; 2 `project`, `overhead`; 3 the cost type or distribution kind;
+   4 the project's rates or the overhead's cost type; 5 the overhead's rates). The tree is built
+   from all the leaves first, so the kept nodes hold the same sums and `meta.total` does not
+   change. In the flat view it returns the cut tree's nodes in tree order (rolled up from the
+   leaves, not the stored rows). `filter[depth]` stays an exact match on the stored rows, for the
+   flat view only: with `view=tree` it would drop the leaves, so it is rejected (400).
 
 Found in an ephemeral demo (2026-11-29), where a monthly tree showed one day's root, `meta.total`
 counted every level (about 4 times the cluster's cost), and a tree filtered by project was empty.
 Tests: `OCPCostBreakdownTotalsTest` (`koku/api/report/test/ocp/view/test_views.py`).
 
-**Known gap: currency (open, 2026-11-29).** The breakdown does not convert currency. The OCP query
-handler annotates every report's rows with `exchange_rate` (cost model currency to the requested
-currency, per source and month: `exchange_rate_annotation_dict` in
-`koku/api/report/ocp/query_handler.py`), and the costs report multiplies by it
-(`cost_model_cost * exchange_rate` in `OCPProviderMap`). The `cost_breakdown` entry sums
-`cost_value` and `distributed_cost` as stored, in the cost model's currency, while `meta.currency`
-reports the requested currency. With a cost model currency other than the requested one, the
-breakdown shows unconverted amounts under the wrong currency, and its totals differ from the costs
-report and the Sankey above it. Fix before a UI uses the endpoint: multiply both sums (and the
-`meta.total` aggregates) by `exchange_rate`, with a test using two currencies.
-
-An omission, not a documented limitation: these design documents do not specify currency
-handling, while the QE plan expects conversion (BD-33 in
-`docs/tests/COST-7249/qe-test-plan-cost-breakdown.md`: `?currency=` changes the totals by the
-exchange rate), and no test covers it (the breakdown fixtures are USD only). The table's
-`raw_currency` (copied from the daily summary) is the cloud bill's currency, not the cost model's,
-so the conversion must use the handler's `exchange_rate` (keyed on `source_uuid` and month, both
-columns of the table), not that column.
+Currency and depth (items 4 and 5) were gaps found the same day. Currency was an omission, not a
+documented limitation: these design documents did not specify it, the QE plan expected conversion
+(BD-33 in `docs/tests/COST-7249/qe-test-plan-cost-breakdown.md`), and no test covered it (the
+breakdown fixtures are USD only). Before the fix the breakdown summed unconverted amounts while
+`meta.currency` named the requested currency.
 
 ### Serializers
 

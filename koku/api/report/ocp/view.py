@@ -204,17 +204,44 @@ class OCPCostBreakdownView(OCPView):
         return nodes[cls.ROOT_PATH]
 
     @classmethod
-    def _transform_to_tree(cls, data_item):
-        """Recursively find 'values' lists and replace with nested 'tree'."""
+    def _prune(cls, node, max_depth, level=1):
+        """Cut the tree below `max_depth` levels (the root is level 1); the kept nodes keep their sums."""
+        if level >= max_depth:
+            node["children"] = []
+        else:
+            for child in node.get("children", []):
+                cls._prune(child, max_depth, level + 1)
+        return node
+
+    @classmethod
+    def _flatten(cls, node):
+        """The tree's nodes in tree order, without their children."""
+        yield {key: value for key, value in node.items() if key != "children"}
+        for child in node.get("children", []):
+            yield from cls._flatten(child)
+
+    @classmethod
+    def _transform_to_tree(cls, data_item, tree=True, max_depth=None):
+        """Recursively replace each 'values' list with its tree, cut to `max_depth` levels if given.
+
+        With tree=False (the flat view with filter[max_depth]) the cut tree is flattened back into
+        'values': the rows are then the tree's nodes, rolled up from the leaves, not the stored rows.
+        """
         if isinstance(data_item, dict):
             if "values" in data_item:
-                data_item["tree"] = cls._build_tree(data_item.pop("values"))
+                built = cls._build_tree(data_item.pop("values"))
+                if built and max_depth:
+                    cls._prune(built, max_depth)
+                if tree:
+                    data_item["tree"] = built
+                else:
+                    data_item["values"] = list(cls._flatten(built)) if built else []
             else:
                 for value in data_item.values():
-                    cls._transform_to_tree(value)
+                    cls._transform_to_tree(value, tree, max_depth)
         elif isinstance(data_item, list):
             for item in data_item:
-                cls._transform_to_tree(item)
+                cls._transform_to_tree(item, tree, max_depth)
 
     def get(self, request, **kwargs):
         """Get cost breakdown with audit logging and optional tree view."""
@@ -228,8 +255,10 @@ class OCPCostBreakdownView(OCPView):
         )
         response = super().get(request, **kwargs)
 
-        if request.query_params.get("view") == "tree" and hasattr(response, "data"):
+        tree = request.query_params.get("view") == "tree"
+        max_depth = request.query_params.get("filter[max_depth]")
+        if (tree or max_depth) and response.status_code == status.HTTP_200_OK and hasattr(response, "data"):
             for date_group in response.data.get("data", []):
-                self._transform_to_tree(date_group)
+                self._transform_to_tree(date_group, tree=tree, max_depth=int(max_depth) if max_depth else None)
 
         return response
