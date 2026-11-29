@@ -1309,14 +1309,23 @@ class OCPProviderMap(ProviderMap):
                     "cost_breakdown": {
                         "tables": {"query": OCPCostUIBreakDownP},
                         # The table holds every level of the tree: the totals are those of the leaves (the
-                        # per-rate rows, the only ones with a namespace), so each cost counts once.
+                        # per-rate rows, the only ones with a namespace), so each cost counts once. Amounts
+                        # are stored in the cost model's currency; exchange_rate (annotated by the query
+                        # handler per source and month) converts them to the requested currency.
                         "aggregates": {
                             "cost_value": Coalesce(
-                                Sum("cost_value", filter=Q(namespace__isnull=False)),
+                                Sum(
+                                    F("cost_value") * Coalesce("exchange_rate", Value(1, output_field=DecimalField())),
+                                    filter=Q(namespace__isnull=False),
+                                ),
                                 Value(0, output_field=DecimalField()),
                             ),
                             "distributed_cost": Coalesce(
-                                Sum("distributed_cost", filter=Q(namespace__isnull=False)),
+                                Sum(
+                                    F("distributed_cost")
+                                    * Coalesce("exchange_rate", Value(1, output_field=DecimalField())),
+                                    filter=Q(namespace__isnull=False),
+                                ),
                                 Value(0, output_field=DecimalField()),
                             ),
                         },
@@ -1332,8 +1341,13 @@ class OCPProviderMap(ProviderMap):
                             "cost_model_rate_type": F("cost_model_rate_type"),
                             # Sums: a date bucket (a month) holds one row per day for each path. As plain
                             # fields they joined the GROUP BY and kept every day apart.
-                            "cost_value": Sum("cost_value"),
-                            "distributed_cost": Sum("distributed_cost"),
+                            "cost_value": Sum(
+                                F("cost_value") * Coalesce("exchange_rate", Value(1, output_field=DecimalField()))
+                            ),
+                            "distributed_cost": Sum(
+                                F("distributed_cost")
+                                * Coalesce("exchange_rate", Value(1, output_field=DecimalField()))
+                            ),
                         },
                         "group_by_options": ["cluster", "project", "node"],
                         "filter": [{}],

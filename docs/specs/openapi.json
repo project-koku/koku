@@ -2659,7 +2659,7 @@
                     {
                         "name": "view",
                         "in": "query",
-                        "description": "Return the breakdown as a flat list of rows (default) or a nested tree reconstructed from `path`/`parent_path`.",
+                        "description": "Return the breakdown as a flat list of rows (default) or a nested tree reconstructed from `path`/`parent_path`. Costs are in the requested `currency`. `filter[max_depth]=N` (1-5) returns the levels down to N, counted from the `total_cost` root (1), in either view; the tree is summed from all the per-rate leaves first, so the kept nodes and `meta.total` hold the full costs, and the flat view then lists the cut tree's nodes. `filter[depth]` is an exact match on the stored rows, for the flat view only (400 with `view=tree`).",
                         "required": false,
                         "schema": {
                             "type": "string",
