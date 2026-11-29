@@ -1308,10 +1308,16 @@ class OCPProviderMap(ProviderMap):
                     "tags": {"default_ordering": {"cost_total": "desc"}},
                     "cost_breakdown": {
                         "tables": {"query": OCPCostUIBreakDownP},
+                        # The table holds every level of the tree: the totals are those of the leaves (the
+                        # per-rate rows, the only ones with a namespace), so each cost counts once.
                         "aggregates": {
-                            "cost_value": Sum(Coalesce(F("cost_value"), Value(0, output_field=DecimalField()))),
-                            "distributed_cost": Sum(
-                                Coalesce(F("distributed_cost"), Value(0, output_field=DecimalField()))
+                            "cost_value": Coalesce(
+                                Sum("cost_value", filter=Q(namespace__isnull=False)),
+                                Value(0, output_field=DecimalField()),
+                            ),
+                            "distributed_cost": Coalesce(
+                                Sum("distributed_cost", filter=Q(namespace__isnull=False)),
+                                Value(0, output_field=DecimalField()),
                             ),
                         },
                         "default_ordering": {"path": "asc"},
@@ -1324,8 +1330,10 @@ class OCPProviderMap(ProviderMap):
                             "custom_name": F("custom_name"),
                             "metric_type": F("metric_type"),
                             "cost_model_rate_type": F("cost_model_rate_type"),
-                            "cost_value": F("cost_value"),
-                            "distributed_cost": F("distributed_cost"),
+                            # Sums: a date bucket (a month) holds one row per day for each path. As plain
+                            # fields they joined the GROUP BY and kept every day apart.
+                            "cost_value": Sum("cost_value"),
+                            "distributed_cost": Sum("distributed_cost"),
                         },
                         "group_by_options": ["cluster", "project", "node"],
                         "filter": [{}],

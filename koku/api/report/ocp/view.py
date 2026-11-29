@@ -121,41 +121,87 @@ class OCPCostBreakdownView(OCPView):
     report = "cost_breakdown"
     serializer = OCPCostBreakdownQueryParamSerializer
 
-    @staticmethod
-    def _build_tree(values):
-        """Reconstruct a nested tree from flat breakdown rows using path/parent_path."""
-        nodes = {}
+    ROOT_PATH = "total_cost"
+
+    @classmethod
+    def _parent_of(cls, path):
+        """Parent of an inner node's path: drop the last segment; the top level hangs under the root."""
+        if path == cls.ROOT_PATH:
+            return ""
+        return path.rsplit(".", 1)[0] if "." in path else cls.ROOT_PATH
+
+    COST_FIELDS = ("cost_value", "distributed_cost")
+
+    @classmethod
+    def _add_costs(cls, node, source):
+        for field in cls.COST_FIELDS:
+            if (amount := source.get(field)) is not None:
+                node[field] = (node[field] or 0) + amount
+
+    @classmethod
+    def _merge_rows(cls, values):
+        """One row per path: the query sums a path per date bucket; any rows left sharing one are summed."""
+        rows = {}
         for item in values:
             path = item.get("path", "")
-            if path in nodes:
-                LOG.warning("Duplicate path in breakdown data, overwriting: %s", path)
-            nodes[path] = {**item, "children": []}
+            if path in rows:
+                cls._add_costs(rows[path], item)
+            else:
+                rows[path] = dict(item)
+        return rows
 
-        # A flat `values` list normally contains exactly one depth-1 root (the caller
-        # is expected to scope the query, e.g. by cluster, before requesting the tree
-        # view). If more than one depth-1 node is present -- e.g. an unscoped query
-        # spanning multiple clusters -- only the first root's subtree is returned;
-        # the rest are logged (not silently dropped) so callers can add scoping.
-        roots = []
-        for path, node in nodes.items():
-            parent_path = node.get("parent_path", "")
-            if parent_path and parent_path in nodes:
-                nodes[parent_path]["children"].append(node)
-            elif parent_path:
-                LOG.warning("Orphan node in breakdown tree (parent_path=%s not found): %s", parent_path, path)
-            if node.get("depth") == 1:
-                roots.append(node)
+    @classmethod
+    def _inner_node(cls, path, rows):
+        """An inner node with no cost yet: its row's fields if present, else derived from the path."""
+        template = rows.get(path) or {
+            "path": path,
+            "parent_path": cls._parent_of(path),
+            "depth": 1 if path == cls.ROOT_PATH else path.count(".") + 2,
+            "top_category": "total" if path == cls.ROOT_PATH else path.split(".")[0],
+            "breakdown_category": path.split(".")[-1],
+            "custom_name": path.split(".")[-1],
+            "metric_type": "aggregate",
+            "cost_model_rate_type": None,
+        }
+        return {**template, "cost_value": None, "distributed_cost": None, "children": []}
 
-        if len(roots) > 1:
-            LOG.warning(
-                "Multiple depth-1 roots in breakdown tree data; only the first is returned. "
-                "Scope the query (e.g. filter[cluster] or group_by[cluster]) to avoid dropping data. "
-                "Returned root path=%s; dropped root paths=%s",
-                roots[0].get("path"),
-                [node.get("path") for node in roots[1:]],
-            )
+    @classmethod
+    def _attach(cls, leaf, rows, nodes):
+        """Hang a leaf under its ancestors up to the root, adding its cost to each of them."""
+        child = nodes[leaf["path"]] = {**leaf, "children": []}
+        parent_path = leaf.get("parent_path") or cls.ROOT_PATH
+        while True:
+            parent = nodes.get(parent_path)
+            if parent is None:
+                parent = nodes[parent_path] = cls._inner_node(parent_path, rows)
+            if not any(existing is child for existing in parent["children"]):
+                parent["children"].append(child)
+            cls._add_costs(parent, leaf)
+            if parent_path == cls.ROOT_PATH:
+                return
+            child, parent_path = parent, parent.get("parent_path") or cls._parent_of(parent_path)
 
-        return roots[0] if roots else {}
+    @classmethod
+    def _build_tree(cls, values):
+        """Build the date bucket's tree by rolling the per-rate leaves up to the root.
+
+        The leaves are the rows no other row names as parent. Every inner node, the root included,
+        holds the sum of its leaves: the costs then add up for any filter. A project filter
+        returns only leaves (the inner rows belong to the cluster), and several clusters' or days'
+        inner rows would otherwise compete for one node. Inner rows present in `values` give their
+        fields; missing ones are derived from the path.
+        """
+        rows = cls._merge_rows(values)
+        parents = {item.get("parent_path") for item in values}
+        leaves = [item for path, item in rows.items() if path not in parents and path != cls.ROOT_PATH]
+        if not leaves:
+            return {**rows[cls.ROOT_PATH], "children": []} if cls.ROOT_PATH in rows else {}
+        nodes = {}
+        for leaf in leaves:
+            cls._attach(leaf, rows, nodes)
+        for node in nodes.values():
+            node["children"].sort(key=lambda item: item.get("path", ""))
+        return nodes[cls.ROOT_PATH]
 
     @classmethod
     def _transform_to_tree(cls, data_item):
