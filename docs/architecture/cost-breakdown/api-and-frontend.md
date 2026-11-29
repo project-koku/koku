@@ -394,6 +394,14 @@ breakdown shows unconverted amounts under the wrong currency, and its totals dif
 report and the Sankey above it. Fix before a UI uses the endpoint: multiply both sums (and the
 `meta.total` aggregates) by `exchange_rate`, with a test using two currencies.
 
+An omission, not a documented limitation: these design documents do not specify currency
+handling, while the QE plan expects conversion (BD-33 in
+`docs/tests/COST-7249/qe-test-plan-cost-breakdown.md`: `?currency=` changes the totals by the
+exchange rate), and no test covers it (the breakdown fixtures are USD only). The table's
+`raw_currency` (copied from the daily summary) is the cloud bill's currency, not the cost model's,
+so the conversion must use the handler's `exchange_rate` (keyed on `source_uuid` and month, both
+columns of the table), not that column.
+
 ### Serializers
 
 New serializers in `api/report/ocp/serializers.py` (or a new file):
