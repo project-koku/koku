@@ -1,62 +1,23 @@
 """Test GCP Provider."""
 import copy
 from unittest.mock import MagicMock
-from unittest.mock import Mock
 from unittest.mock import patch
 
 from django.test import TestCase
 from faker import Faker
-from google.api_core.exceptions import Forbidden
 from google.auth.exceptions import RefreshError
-from google.cloud.exceptions import BadRequest
 from google.cloud.exceptions import GoogleCloudError
-from google.cloud.exceptions import NotFound
 from rest_framework.serializers import ValidationError
 
 from api.models import Provider
 from api.provider.models import Sources
+from providers.gcp.bigquery_rest import BigQueryRESTError
 from providers.gcp.provider import GCPProvider
 from providers.gcp.provider import GCPReportExistsError
 from providers.gcp.provider import REQUIRED_IAM_PERMISSIONS
 from providers.provider_errors import SkipStatusPush
 
 FAKE = Faker()
-
-
-class MockBigQueryTable:
-    def __init__(self, project, dataset, table_id):
-        self.project = project
-        self.dataset = dataset
-        self.table_id = table_id
-
-    @property
-    def full_table_id(self):
-        return f"{self.project}:{self.dataset}.{self.table_id}"
-
-
-class MockBigQueryClient:
-    def __init__(self, project, dataset, valid_tables, table=None):
-        self._project = project
-        self._dataset = dataset
-        self._valid_tables = valid_tables
-        self._table = table
-
-    def list_tables(self, dataset):
-        valid_tables = []
-        for table in self._valid_tables:
-            bigquery_table = MockBigQueryTable(self._project, self._dataset, table)
-            valid_tables.append(bigquery_table)
-        return valid_tables
-
-    def get_table(self, table_id):
-        mock_partition = MagicMock()
-        mock_partition.type_ = "DAY"
-        mock_table = MagicMock()
-        mock_table.time_partition = mock_partition
-        return mock_table
-
-    def dataset(self, dataset):
-        return self._dataset
 
 
 class MockStorageClient:
@@ -128,15 +89,12 @@ class GCPProviderTestCase(TestCase):
             provider = GCPProvider()
             provider.cost_usage_source_is_reachable(credentials_param, billing_source_param)
 
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     @patch("providers.gcp.provider.discovery")
     @patch("providers.gcp.provider.google.auth.default")
     @patch("providers.gcp.provider.GCPProvider._detect_billing_export_table")
     def test_cost_usage_source_is_reachable_valid(self, mock_export, mock_auth, mock_discovery, mock_bigquery):
         """Test that cost_usage_source_is_reachable bucket unreachable."""
-        mock_bigquery.Client.return_value = MockBigQueryClient(
-            "test_project", "test_dataset", ["gcp_billing_export_1234"]
-        )
         gcp_creds = MagicMock()
         mock_auth.return_value = (gcp_creds, MagicMock())
         mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
@@ -195,7 +153,7 @@ class GCPProviderTestCase(TestCase):
             provider = GCPProvider()
             provider.cost_usage_source_is_reachable(credentials_param, billing_source_param)
 
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     @patch("providers.gcp.provider.discovery")
     @patch("providers.gcp.provider.google.auth.default")
     @patch("providers.gcp.provider.GCPProvider._detect_billing_export_table")
@@ -203,9 +161,6 @@ class GCPProviderTestCase(TestCase):
         self, mock_export, mock_auth, mock_discovery, mock_bigquery
     ):
         """Test that cost_usage_source_is_reachable succeeds."""
-        mock_bigquery.Client.return_value = MockBigQueryClient(
-            "test_project", "test_dataset", ["gcp_billing_export_1234"]
-        )
         gcp_creds = MagicMock()
         mock_auth.return_value = (gcp_creds, MagicMock())
         mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
@@ -221,12 +176,12 @@ class GCPProviderTestCase(TestCase):
         mock_discovery.build.return_value.projects.assert_called_once()
         mock_discovery.build.return_value.projects.return_value.testIamPermissions.assert_called_once()
 
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     @patch("providers.gcp.provider.discovery")
     @patch("providers.gcp.provider.google.auth.default")
     def test_cost_usage_source_is_reachable_no_table_id_notready(self, mock_auth, mock_discovery, mock_bigquery):
         """Test that cost_usage_source_is_reachable succeeds."""
-        mock_bigquery.Client.return_value = MockBigQueryClient("test_project", "test_dataset", ["abc_1234"])
+        mock_bigquery.return_value.list_tables.return_value = [{"tableReference": {"tableId": "abc_1234"}}]
         gcp_creds = MagicMock()
         mock_auth.return_value = (gcp_creds, MagicMock())
         mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
@@ -242,7 +197,7 @@ class GCPProviderTestCase(TestCase):
     def test_detect_billing_export_table_forbidden(self, mock_get_table):
         """Verify forbidden error is raised."""
         err_msg = "GCP Error"
-        mock_get_table.side_effect = Forbidden(err_msg)
+        mock_get_table.side_effect = BigQueryRESTError(err_msg, status_code=403)
         provider = GCPProvider()
         billing = {"dataset": FAKE.word()}
         creds = {"project_id": FAKE.word()}
@@ -251,7 +206,7 @@ class GCPProviderTestCase(TestCase):
 
     @patch("providers.gcp.provider.GCPProvider.missing_columns_check")
     @patch("providers.gcp.provider.GCPProvider.get_table_id")
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     def test_detect_billing_export_table_missing_columns(self, mock_biqguery, mock_table_id, mock_missing_columns):
         """Verify missing columns error is raised."""
         mock_missing_columns.return_value = "test_column"
@@ -263,26 +218,22 @@ class GCPProviderTestCase(TestCase):
 
     @patch("providers.gcp.provider.GCPProvider.missing_columns_check", return_value=None)
     @patch("providers.gcp.provider.GCPProvider.get_table_id")
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     def test_detect_billing_export_table_missing_partitions(self, mock_bigquery, mock_table_id, mock_missing_columns):
         """Verify missing partitions error is raised."""
-        mock_partition = MagicMock()
-        mock_partition.type_ = "MONTH"
-        mock_table = MagicMock()
-        mock_table.time_partition = mock_partition
-        mock_bigquery.get_table = mock_table
+        mock_bigquery.return_value.get_table.return_value = {"timePartitioning": {"type": "MONTH"}}
         provider = GCPProvider()
         billing = {"dataset": FAKE.word()}
         creds = {"project_id": FAKE.word()}
         with self.assertRaises(ValidationError):
             provider._detect_billing_export_table(billing, creds)
 
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     @patch("providers.gcp.provider.discovery")
     @patch("providers.gcp.provider.google.auth.default")
     def test_cost_usage_source_is_reachable_dataset_not_found(self, mock_auth, mock_discovery, mock_bigquery):
         """Test that cost_usage_source_is_reachable throws appropriate error when dataset is not found."""
-        mock_bigquery.Client.side_effect = NotFound(message="Not Found")
+        mock_bigquery.return_value.list_tables.side_effect = BigQueryRESTError("Not Found", status_code=404)
         gcp_creds = MagicMock()
         mock_auth.return_value = (gcp_creds, MagicMock())
         mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
@@ -294,12 +245,12 @@ class GCPProviderTestCase(TestCase):
         with self.assertRaises(ValidationError):
             provider.cost_usage_source_is_reachable(credentials_param, billing_source_param)
 
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     @patch("providers.gcp.provider.discovery")
     @patch("providers.gcp.provider.google.auth.default")
     def test_cost_usage_source_is_reachable_dataset_bad_format(self, mock_auth, mock_discovery, mock_bigquery):
         """Test that cost_usage_source_is_reachable throws appropriate error when dataset not correct."""
-        mock_bigquery.Client.side_effect = BadRequest(message="Incorrect dataset format")
+        mock_bigquery.side_effect = BigQueryRESTError("Incorrect dataset format", status_code=400)
         gcp_creds = MagicMock()
         mock_auth.return_value = (gcp_creds, MagicMock())
         mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
@@ -310,6 +261,25 @@ class GCPProviderTestCase(TestCase):
         provider = GCPProvider()
         with self.assertRaises(ValidationError):
             provider.cost_usage_source_is_reachable(credentials_param, billing_source_param)
+
+    @patch("providers.gcp.provider.BigQueryRESTClient")
+    @patch("providers.gcp.provider.discovery")
+    @patch("providers.gcp.provider.google.auth.default")
+    def test_cost_usage_source_is_reachable_unexpected_rest_error(self, mock_auth, mock_discovery, mock_bigquery):
+        """Report unexpected BigQuery REST failures as validation errors."""
+        mock_bigquery.return_value.list_tables.side_effect = BigQueryRESTError("GCP Error", status_code=500)
+        gcp_creds = MagicMock()
+        mock_auth.return_value = (gcp_creds, MagicMock())
+        mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
+            REQUIRED_IAM_PERMISSIONS
+        )
+        provider = GCPProvider()
+
+        with self.assertRaisesRegex(ValidationError, "table query check failed"):
+            provider.cost_usage_source_is_reachable(
+                {"project_id": FAKE.word()},
+                {"dataset": FAKE.word()},
+            )
 
     def test_update_data_source(self):
         """Test that the GCP datasource is updated for given dataset."""
@@ -381,12 +351,12 @@ class GCPProviderTestCase(TestCase):
             formatted_data_set = GCPProvider()._format_dataset_id(data_source, credentials)
             self.assertEqual(formatted_data_set, test.get("expected"))
 
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     @patch("providers.gcp.provider.discovery")
     @patch("providers.gcp.provider.google.auth.default")
     def test_cost_usage_source_is_reachable_dataset_value_error(self, mock_auth, mock_discovery, mock_bigquery):
         """Test that cost_usage_source_is_reachable throws appropriate error when dataset not correct."""
-        mock_bigquery.Client.side_effect = ValueError()
+        mock_bigquery.side_effect = ValueError()
         gcp_creds = MagicMock()
         mock_auth.return_value = (gcp_creds, MagicMock())
         mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
@@ -398,31 +368,28 @@ class GCPProviderTestCase(TestCase):
         with self.assertRaises(ValidationError):
             provider.cost_usage_source_is_reachable(credentials_param, billing_source_param)
 
-    @patch("providers.gcp.provider.bigquery")
+    @patch("providers.gcp.provider.BigQueryRESTClient")
     def test_get_table_id(self, mock_bigquery):
         """Test that we process tables properly."""
-        table_one = Mock()
-        table_one.full_table_id = "project:dataset:gcp_billing_export_resource_123"
-        table_two = Mock()
-        table_two.full_table_id = "project:dataset:gcp_billing_export_123"
-        table_three = Mock()
-        table_three.full_table_id = "project:dataset:gcp_some_other_table"
+        table_one = {"tableReference": {"tableId": "gcp_billing_export_resource_123"}}
+        table_two = {"tableReference": {"tableId": "gcp_billing_export_123"}}
+        table_three = {"tableReference": {"tableId": "gcp_some_other_table"}}
 
         tables = [table_one, table_two]
-        mock_bigquery.Client.return_value.list_tables.return_value = tables
+        mock_bigquery.return_value.list_tables.return_value = tables
 
         result = GCPProvider().get_table_id("dataset")
         self.assertEqual(result, "gcp_billing_export_resource_123")
 
         tables = [table_two, table_three]
         mock_bigquery.reset_mock()
-        mock_bigquery.Client.return_value.list_tables.return_value = tables
+        mock_bigquery.return_value.list_tables.return_value = tables
         result = GCPProvider().get_table_id("dataset")
         self.assertEqual(result, None)
 
         tables = [table_three]
         mock_bigquery.reset_mock()
-        mock_bigquery.Client.return_value.list_tables.return_value = tables
+        mock_bigquery.return_value.list_tables.return_value = tables
         result = GCPProvider().get_table_id("dataset")
         self.assertIsNone(result)
 
@@ -447,23 +414,13 @@ class GCPProviderTestCase(TestCase):
     def test_missing_columns_false(self, mock_columns):
         """Test helper for checking missing columns"""
         provider = GCPProvider()
-        fields = MagicMock()
-        fields.name = "id"
-        col = MagicMock()
-        col.name = "sku"
-        col.field_type = "RECORD"
-        col.fields = fields
-        table = MagicMock()
-        table.schema = [col]
+        table = {"schema": {"fields": [{"name": "sku", "type": "RECORD", "fields": [{"name": "id"}]}]}}
         res = provider.missing_columns_check(table)
         self.assertFalse(res)
 
     def test_missing_columns_true(self):
         """Test helper for checking missing columns"""
         provider = GCPProvider()
-        col = MagicMock()
-        col.name = "name"
-        table = MagicMock()
-        table.schema = [col]
+        table = {"schema": {"fields": [{"name": "name", "type": "STRING"}]}}
         res = provider.missing_columns_check(table)
         self.assertTrue(res)

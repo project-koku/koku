@@ -6,8 +6,6 @@
 import logging
 
 from django.views.decorators.cache import never_cache
-from google.cloud import bigquery
-from google.cloud.exceptions import GoogleCloudError
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.decorators import permission_classes
@@ -18,6 +16,8 @@ from rest_framework.settings import api_settings
 
 from api.provider.models import Provider
 from api.utils import DateHelper
+from providers.gcp.bigquery_rest import BigQueryRESTClient
+from providers.gcp.bigquery_rest import BigQueryRESTError
 
 LOG = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ def get_total(cost, credit):
 class BigQueryHelper:
     def __init__(self, table_name):
         self.table_name = table_name
-        self.client = bigquery.Client()
+        self.client = BigQueryRESTClient()
         self.dh = DateHelper()
         self.start_date = None
         self.end_date = None
@@ -52,15 +52,15 @@ class BigQueryHelper:
                     AND DATE(_PARTITIONTIME) BETWEEN @start_date AND @end_date
                     GROUP BY usage_date ORDER BY usage_date;
                 """
-        job_config = bigquery.QueryJobConfig(
-            query_parameters=[
-                bigquery.ScalarQueryParameter("invoice_month", "STRING", invoice_month),
-                bigquery.ScalarQueryParameter("start_date", "DATE", self.start_date),
-                bigquery.ScalarQueryParameter("end_date", "DATE", self.end_date),
-            ]
-        )
         LOG.info(daily_query)
-        rows = self.client.query(daily_query, job_config=job_config).result()
+        rows = self.client.query(
+            daily_query,
+            query_parameters=[
+                ("invoice_month", "STRING", invoice_month),
+                ("start_date", "DATE", self.start_date),
+                ("end_date", "DATE", self.end_date),
+            ],
+        )
         daily_dict = {}
         for row in rows:
             daily_dict[str(row["usage_date"])] = {"cost": row.get("cost")}
@@ -75,14 +75,14 @@ class BigQueryHelper:
                     WHERE DATE(_PARTITIONTIME) BETWEEN @start_date AND @end_date
                     AND invoice.month = @invoice_month
                 """
-        job_config = bigquery.QueryJobConfig(
+        rows = self.client.query(
+            monthly_query,
             query_parameters=[
-                bigquery.ScalarQueryParameter("invoice_month", "STRING", invoice_month),
-                bigquery.ScalarQueryParameter("start_date", "DATE", self.start_date),
-                bigquery.ScalarQueryParameter("end_date", "DATE", self.end_date),
-            ]
+                ("invoice_month", "STRING", invoice_month),
+                ("start_date", "DATE", self.start_date),
+                ("end_date", "DATE", self.end_date),
+            ],
         )
-        rows = self.client.query(monthly_query, job_config=job_config).result()
         for row in rows:
             results[key] = row[0]  # TODO: Remove once bigquery is updated.
             metadata = {
@@ -134,7 +134,7 @@ def bigquery_cost(request, *args, **kwargs):  # noqa: C901
             else:
                 results = bq_helper.monthly_sql(invoice_month, results, key)
                 resp_key = "monthly_invoice_cost_mapping"
-    except GoogleCloudError as err:
+    except BigQueryRESTError as err:
         return Response({"Error": err.message}, status=status.HTTP_400_BAD_REQUEST)
 
     resp = {resp_key: results}
