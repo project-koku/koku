@@ -2,6 +2,28 @@
 
 For a namespace set up with `deploy.sh` and `testdata.sh` (test org `7654321`, clusters `rtu-cluster-a` and `rtu-cluster-b`). `NS` is the namespace.
 
+## Before a demo: check, and restore if the namespace was reset
+
+**The namespace's databases are not persistent.** When the cluster recreates their pods (node recycling; on 2026-11-30 between 01:00 and 04:40 UTC it recreated almost every pod in `ephemeral-grnfft`), `koku-db`, Keycloak's database, sources and Unleash come back empty. Symptoms: **the `rtu-demo` login fails** (the user is gone), or the login works but **the app shows no data** (no tenant), or the breakdown is empty (no RTU flag). The images (koku, UI) are in the deployments and survive; so does the namespace reservation.
+
+```bash
+oc --context eph whoami || ~/bin/oc-token.sh eph --setup-context   # refresh the eph login if it expired
+NS=ephemeral-grnfft dev/rtu-hardening/ephemeral/demo/restore.sh status    # expiry, images, login, tenant, data; changes nothing
+NS=ephemeral-grnfft dev/rtu-hardening/ephemeral/demo/restore.sh restore   # restore what is missing (~15 min with the data)
+```
+
+`restore` recreates the `rtu-demo` user in org `7654321` with the namespace's default password, sets the Keycloak SSO session lifetime to 60 days (default: 30 min idle, 10 h max), turns the RTU flag on, and, if the tenant or its data is missing, registers the two clusters, the price list and cost models, uploads the nise data (previous month's 1st to today), waits until RTU and the breakdown table hold both clusters for both months, and prints the demo numbers. Every step skips what exists, so it is safe to rerun. Checked 2026-11-30: full restore after the reset (about 10 min to the data, then processing), and a rerun on the restored namespace (no changes, numbers only).
+
+**Login.** `https://<gateway route>/openshift/cost-management` (for `ephemeral-grnfft`: <https://ee-a79eqenq.apps.crc-eph.r9lp.p1.openshiftapps.com/openshift/cost-management>), user `rtu-demo`, the namespace's default password:
+
+```bash
+oc --context eph -n $NS get secret env-$NS-keycloak -o jsonpath='{.data.defaultPassword}' | base64 -d | pbcopy   # or: bonfire namespace describe $NS
+```
+
+**Reservation.** `bonfire namespace extend $NS --duration 335h` (bonfire rejects 14 days or more per call; run it with a kubeconfig holding only the `eph` context, as `deploy.sh` does, since bonfire has no `--context`). The reservation is separate from the database resets: a namespace can keep its reservation and lose its data.
+
+**Numbers after a restore.** Cluster totals are the same on every restore (October 104,863.78 per cluster: they come from the price list's rates). Per-project splits move by a few cents to a few dollars, because nise generates random usage and distribution follows usage: London, October, cluster A was 16,461.23 before the reset and 16,462.74 after; both clusters 32,925.10 and 32,925.94. Compare a project's breakdown with the costs report of the same restore, not with the figures below.
+
 ```bash
 NS=ephemeral-xxxxxx
 DB=$(oc --context eph -n $NS get pods -o name | grep '/koku-db-' | head -1)

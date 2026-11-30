@@ -2,12 +2,19 @@
 
   NS=<namespace> python3 keycloak_user.py show jdoe               # attribute names and non-secret values
   NS=<namespace> python3 keycloak_user.py create <user> <org_id>  # user in the data's org, jdoe's attributes
+  NS=<namespace> python3 keycloak_user.py check-login <user>      # can <user> log in with the default password?
+  NS=<namespace> python3 keycloak_user.py session-lifetime <days> # SSO session idle and max lifespan of the realm
+
+Keycloak's database in an ephemeral namespace is not persistent: when its pods are recreated (node
+recycling), the realm is re-imported from its template and users created here, and the session
+lifetime, are lost. Run create and session-lifetime again (dev/rtu-hardening/ephemeral/demo/restore.sh does).
 """
 import base64
 import json
 import os
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -125,6 +132,31 @@ def main():
         print(
             f"created {username} (HTTP {status}); org_id={user['attributes'].get('org_id')}; "
             "password: same as the namespace's default user (bonfire namespace describe)"
+        )
+    elif sys.argv[1] == "check-login":
+        try:
+            request(
+                "POST",
+                f"{base}/auth/realms/{REALM}/protocol/openid-connect/token",
+                form={
+                    "grant_type": "password",
+                    "client_id": "cloud-services",
+                    "username": sys.argv[2],
+                    "password": secret("defaultPassword"),
+                },
+            )
+        except urllib.error.HTTPError as err:
+            print(f"login {sys.argv[2]}: FAILED (HTTP {err.code})")
+            sys.exit(1)
+        print(f"login {sys.argv[2]}: OK")
+    elif sys.argv[1] == "session-lifetime":
+        seconds = int(sys.argv[2]) * 24 * 3600
+        realm = f"{base}/auth/admin/realms/{REALM}"
+        request("PUT", realm, token, data={"ssoSessionIdleTimeout": seconds, "ssoSessionMaxLifespan": seconds})
+        _, settings = request("GET", realm, token)
+        print(
+            f"realm {REALM}: ssoSessionIdleTimeout={settings['ssoSessionIdleTimeout']}s "
+            f"ssoSessionMaxLifespan={settings['ssoSessionMaxLifespan']}s"
         )
 
 
