@@ -66,6 +66,10 @@ UI_SUMMARY_TABLES = (
     COST_BREAKDOWN_UI_SUMMARY_TABLE,
 )
 
+# The UI summaries a report summary rebuilds. The cost breakdown is built only from rates_to_usage, which
+# only the cost model update writes, so only that update (holding the provider-month lock) rebuilds it.
+UI_SUMMARY_TABLES_WITHOUT_COST_BREAKDOWN = tuple(t for t in UI_SUMMARY_TABLES if t != COST_BREAKDOWN_UI_SUMMARY_TABLE)
+
 
 class OCPUsageReportPeriod(models.Model):
     """The report period information for a Operator Metering report.
@@ -1073,20 +1077,31 @@ class RatesToUsage(models.Model):
         ]
 
     uuid = models.UUIDField(primary_key=True, default=uuid4)
-    rate = models.ForeignKey("cost_models.Rate", on_delete=models.CASCADE, null=True, db_index=False)
-    cost_model = models.ForeignKey("cost_models.CostModel", on_delete=models.CASCADE, null=True, db_index=False)
+    # rate_id and cost_model_id are write-only traceability columns: nothing reads them, and every
+    # cost model run rebuilds its date range. No database constraint and no cascade, so deleting a
+    # Rate or CostModel never deletes from, or fails inserts into, this partitioned table.
+    rate = models.ForeignKey(
+        "cost_models.Rate", on_delete=models.DO_NOTHING, null=True, db_index=False, db_constraint=False
+    )
+    cost_model = models.ForeignKey(
+        "cost_models.CostModel", on_delete=models.DO_NOTHING, null=True, db_index=False, db_constraint=False
+    )
+    # No database constraint and no cascade on the parents either: Provider.delete and the OCP
+    # retention purges delete these rows explicitly first (rates_to_usage_deletes.py).
     report_period = models.ForeignKey(
         "OCPUsageReportPeriod",
-        on_delete=models.CASCADE,
+        on_delete=models.DO_NOTHING,
         null=True,
         db_column="report_period_id",
+        db_constraint=False,
     )
     source_uuid = models.ForeignKey(
         "reporting.TenantAPIProvider",
-        on_delete=models.CASCADE,
+        on_delete=models.DO_NOTHING,
         unique=False,
         null=False,
         db_column="source_uuid",
+        db_constraint=False,
     )
     usage_start = models.DateField()
     usage_end = models.DateField()
@@ -1165,9 +1180,15 @@ class OCPCostUIBreakDownP(models.Model):
     cost_value = models.DecimalField(max_digits=33, decimal_places=15, null=True)
     distributed_cost = models.DecimalField(max_digits=33, decimal_places=15, null=True)
     raw_currency = models.TextField(null=True)
-    path = models.CharField(max_length=512)
+    # path/parent_path are built by concatenating up to 2 k8s names (max 253 chars each,
+    # see rates_to_usage.namespace/node) plus a custom_name (max 50) and fixed segment
+    # prefixes/separators. Worst case (depth 5, namespace + node both present) is ~598
+    # chars, so these must stay unbounded -- a fixed max_length was exceeded once already
+    # (widened 253->512 in an earlier PR) and would be exceeded again by 512. See
+    # docs/agent/ga-readiness-review-patterns.md pattern 6.
+    path = models.TextField()
     depth = models.SmallIntegerField()
-    parent_path = models.CharField(max_length=512)
+    parent_path = models.TextField()
     top_category = models.CharField(max_length=512)
     breakdown_category = models.CharField(max_length=50)
 

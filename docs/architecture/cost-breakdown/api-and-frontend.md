@@ -362,6 +362,47 @@ See PRD pages 22-25 for the nested `children` / `items` structure.
 }
 ```
 
+### How the API adds up
+
+The table holds every level of the tree, per day, cluster and (for the leaves) namespace and node.
+The per-rate leaves are the only rows with a namespace; the levels above them (`total_cost`,
+`project`, `overhead`, ...) belong to the cluster. The API (`OCPCostBreakdownView`, the
+`cost_breakdown` entry of `OCPProviderMap`) therefore:
+
+1. **Sums each path per date bucket.** `cost_value` and `distributed_cost` are sums, so a monthly
+   bucket holds one row per path, not one per day.
+2. **Totals from the leaves.** `meta.total` (not in the original design, added by #6102) sums the
+   leaves only, so each cost counts once: it equals the root's cost.
+3. **Builds the tree from the leaves.** Each inner node, the root included, holds the sum of its
+   leaves; inner nodes missing from the rows are derived from the path (drop the last segment; the
+   top level hangs under `total_cost`). A tree filtered by project or node is that selection's own
+   tree, as in the examples above (`"project": "my-namespace"` with its own `total_cost`), and
+   several clusters roll up into one root.
+4. **Converts to the requested currency.** The stored amounts are in the cost model's currency.
+   The OCP query handler annotates every row with `exchange_rate` (cost model currency to the
+   requested currency, per source and month: `exchange_rate_annotation_dict` in
+   `koku/api/report/ocp/query_handler.py`), as for the costs report; the breakdown's sums and
+   `meta.total` multiply by it, so they agree with the costs report and the Sankey, and
+   `meta.currency` names the currency they are in. The table's `raw_currency` (copied from the
+   daily summary) is the cloud bill's currency, not the cost model's, and is not used.
+5. **Cuts the tree after summing it.** `filter[max_depth]=N` returns the levels down to N, counted
+   from the root (1 `total_cost`; 2 `project`, `overhead`; 3 the cost type or distribution kind;
+   4 the project's rates or the overhead's cost type; 5 the overhead's rates). The tree is built
+   from all the leaves first, so the kept nodes hold the same sums and `meta.total` does not
+   change. In the flat view it returns the cut tree's nodes in tree order (rolled up from the
+   leaves, not the stored rows). `filter[depth]` stays an exact match on the stored rows, for the
+   flat view only: with `view=tree` it would drop the leaves, so it is rejected (400).
+
+Found in an ephemeral demo (2026-11-29), where a monthly tree showed one day's root, `meta.total`
+counted every level (about 4 times the cluster's cost), and a tree filtered by project was empty.
+Tests: `OCPCostBreakdownTotalsTest` (`koku/api/report/test/ocp/view/test_views.py`).
+
+Currency and depth (items 4 and 5) were gaps found the same day. Currency was an omission, not a
+documented limitation: these design documents did not specify it, the QE plan expected conversion
+(BD-33 in `docs/tests/COST-7249/qe-test-plan-cost-breakdown.md`), and no test covered it (the
+breakdown fixtures are USD only). Before the fix the breakdown summed unconverted amounts while
+`meta.currency` named the requested currency.
+
 ### Serializers
 
 New serializers in `api/report/ocp/serializers.py` (or a new file):

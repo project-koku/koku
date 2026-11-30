@@ -773,6 +773,48 @@ reads from **one** source: `rates_to_usage`. Each leaf row contributes either
 same row — the concrete SELECT uses `COALESCE` / `CASE` to map columns into
 the breakdown tree.
 
+Only the cost model update rebuilds the breakdown: it is the only writer of
+`rates_to_usage`, and it runs under the provider-month lock (COST-8575).
+`populate_ui_summary_tables()` leaves the breakdown out unless `tables` names
+it, so the OCP and OCP-on-cloud report summaries, each followed by a cost
+model update for the same range, no longer rebuild it concurrently with a
+cost model run (COST-8117).
+
+### What the tree counts
+
+The tree's root (`total_cost`) holds the cluster's cost for the day: the sum
+of `calculated_cost + distributed_cost` over all of the source's
+`RatesToUsage` rows, the same total the costs report shows.
+`reporting_ocp_cost_breakdown_p.sql` keeps it that way with three rules:
+
+1. **Every rate's own cost is a project leaf** (Step 1), monthly rates
+   included. `monthly_cost_type` holds both the rate type of a monthly rate
+   (`Node`, `Cluster`, `PVC`, `OCP_VM`, `Tag`, ...) and the distribution type
+   of a distributed row; only the five distribution types
+   (`platform_distributed`, `worker_distributed`, `gpu_distributed`,
+   `unattributed_storage`, `unattributed_network`) mark a row as distributed.
+2. **Overhead is what a namespace received, net** (Step 2): the sum of its
+   distributed rows, negative ones included (distribution also takes cost off
+   projects). Rows on a source namespace that was distributed are left out:
+   the worker distribution, for one, writes a positive and a negative row on
+   `Worker unallocated` itself.
+3. **A source namespace is left out only on days its distribution ran.** The
+   source namespaces are those of the table under
+   [Mapping distribution type to source namespace](#mapping-distribution-type-to-source-namespace).
+   On a day with rows of its distribution type, its cost is in the projects'
+   overhead, so the tree leaves it out of both steps. On any other day it is a
+   namespace like the others, rate by rate: unallocated GPU cost in the
+   current month (the GPU distribution runs only for a complete month, on the
+   2nd of the next one), or a distribution the cost model turns off. Without
+   this rule that cost would be in neither subtree.
+
+The test `TestBreakdownMonthlyRatesRTU`
+(`koku/masu/test/processor/ocp/test_phase4_distribution.py`) checks the root
+against the cluster's cost, not only the tree against itself. Found in an
+ephemeral demo (2026-11-28): before these rules, a cluster's October tree held
+60,789.67 of its 104,863.78 (monthly rates missing), then 119,941.43 (overhead
+counting every positive distributed row); with them, 104,863.78.
+
 ```sql
 -- Sketch: single-source breakdown population from RatesToUsage
 INSERT INTO {{schema}}.reporting_ocp_cost_breakdown_p (...)

@@ -14,11 +14,17 @@ See docs/architecture/cost-breakdown/phased-delivery.md § Concern 1 Resolution.
 See docs/architecture/cost-breakdown/risk-register.md § R18.
 """
 import uuid
+from collections import defaultdict
+from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.db.models import DecimalField
+from django.db.models import F
 from django.db.models import Q
 from django.db.models import Sum
+from django.db.models import Value
+from django.db.models.functions import Coalesce
 from django.test import override_settings
 from django_tenants.utils import schema_context
 
@@ -647,19 +653,62 @@ class TestDistributionIntegration(_ReportPeriodMixin, MasuTestCase):
                 f"Distribution rows with NULL cost_model_id found for types: {null_types}",
             )
 
+    # ------------------------------------------------------------------
+    # Assertion 12: Per-rate distribution rows carry the source rate_id
+    # ------------------------------------------------------------------
+    def test_12_recipient_rows_carry_source_rate_id(self):
+        """Every per-rate distributed row has the rate_id of the source rows it was split from.
 
-class TestGPUUnallocatedDistributionRTU(_ReportPeriodMixin, MasuTestCase):
-    """Regression test: GPU unallocated cost distribution for multi-model nodes.
+        rate_id has no FK cascade (migration 0355); delete_rates_to_usage_rows removes a deleted
+        rate's rows by rate_id, so distributed rows without it would outlive the rate.
+        """
+        with schema_context(self.schema):
+            recipients = self._recipient_qs()
+            self.assertTrue(recipients.exists(), "distribution produced no per-rate rows")
+            missing = recipients.filter(rate_id__isnull=True)
+            missing_types = list(missing.values_list("monthly_cost_type", flat=True).distinct())
+            self.assertFalse(missing.exists(), f"per-rate distributed rows without rate_id: {missing_types}")
+            for dist_type in recipients.values_list("monthly_cost_type", flat=True).distinct():
+                source_pairs = set(self._source_qs(dist_type).values_list("custom_name", "rate_id").distinct())
+                recipient_pairs = set(
+                    recipients.filter(monthly_cost_type=dist_type).values_list("custom_name", "rate_id").distinct()
+                )
+                self.assertLessEqual(
+                    recipient_pairs, source_pairs, f"{dist_type}: (custom_name, rate_id) not found in its source rows"
+                )
+            negations = self._distributed_qs().filter(custom_name="")
+            self.assertFalse(
+                negations.filter(rate_id__isnull=False).exists(), "negation rows must not carry a rate_id"
+            )
 
-    ``gpu_rtu_cost`` in distribute_unallocated_gpu_cost_rtu.sql previously grouped
-    by node only (not GPU model), collapsing a multi-model node's per-model costs
-    into a single total. That total was then re-applied in full once per model
-    via a cross join through a separate ``gpu_model_map`` CTE and a MAX(...)
-    aggregate, over-distributing cost to real namespaces and leaving an incorrect
-    non-zero residual on the internal "GPU unallocated" accounting bucket instead
-    of netting to zero. The fix groups gpu_rtu_cost by gpu-model up front and
-    sums (rather than takes the max of) each namespace's per-model contributions.
-    """
+    # ------------------------------------------------------------------
+    # Assertion 13: Deleting a rate's rows removes its distributed rows too
+    # ------------------------------------------------------------------
+    def test_13_rate_cleanup_removes_distributed_rows(self):
+        """delete_rates_to_usage_rows for one rate removes its source and distributed rows, and only those."""
+        from masu.processor.tasks import delete_rates_to_usage_rows
+
+        with schema_context(self.schema):
+            rate_id = self._recipient_qs().values_list("rate_id", flat=True).first()
+            self.assertIsNotNone(rate_id, "distribution produced no per-rate rows")
+            in_window = RatesToUsage.objects.filter(
+                source_uuid=self.provider_uuid, usage_start__gte=self.start_date, usage_start__lte=self.end_date
+            )
+            distributed_before = self._recipient_qs().filter(rate_id=rate_id).count()
+            others_before = in_window.exclude(rate_id=rate_id).count()
+            self.assertGreater(distributed_before, 0)
+
+        deleted = delete_rates_to_usage_rows(self.schema, rate_ids=[str(rate_id)])
+
+        with schema_context(self.schema):
+            self.assertGreaterEqual(deleted, distributed_before)
+            self.assertFalse(RatesToUsage.objects.filter(rate_id=rate_id).exists())
+            self.assertEqual(in_window.exclude(rate_id=rate_id).count(), others_before)
+
+
+class _GPUDistributionFixtures(_ReportPeriodMixin):
+    """Last-month report period, GPU source rows in rates_to_usage, GPU usage, and running the
+    GPU distribution through PostgreSQL (shared by the GPU distribution tests)."""
 
     NODE = "gpu-node-cost-breakdown-test"
 
@@ -807,6 +856,20 @@ class TestGPUUnallocatedDistributionRTU(_ReportPeriodMixin, MasuTestCase):
                         use_rtu=True,
                     )
 
+
+class TestGPUUnallocatedDistributionRTU(_GPUDistributionFixtures, MasuTestCase):
+    """Regression test: GPU unallocated cost distribution for multi-model nodes.
+
+    ``gpu_rtu_cost`` in distribute_unallocated_gpu_cost_rtu.sql previously grouped
+    by node only (not GPU model), collapsing a multi-model node's per-model costs
+    into a single total. That total was then re-applied in full once per model
+    via a cross join through a separate ``gpu_model_map`` CTE and a MAX(...)
+    aggregate, over-distributing cost to real namespaces and leaving an incorrect
+    non-zero residual on the internal "GPU unallocated" accounting bucket instead
+    of netting to zero. The fix groups gpu_rtu_cost by gpu-model up front and
+    sums (rather than takes the max of) each namespace's per-model contributions.
+    """
+
     def test_multi_model_node_distributes_exact_source_cost(self):
         """A multi-GPU-model node must distribute exactly its total source cost.
 
@@ -863,6 +926,142 @@ class TestGPUUnallocatedDistributionRTU(_ReportPeriodMixin, MasuTestCase):
                 places=2,
                 msg=f"GPU unallocated bucket must net to zero after distribution, got {net_balance}",
             )
+
+
+class _Day2DateHelper(DateHelper):
+    """DateHelper whose "now" is the 2nd of the current month, when the GPU distribution
+    of a current-month run covers the whole previous month."""
+
+    @property
+    def now_utc(self):
+        return super().now_utc.replace(day=2)
+
+
+class TestGPUFullMonthDistributionAggregationRTU(_GPUDistributionFixtures, MasuTestCase):
+    """COST-8586: a full-month GPU distribution must reach the daily summary for its whole window.
+
+    The GPU distribution runs over a whole month: on the 2nd of the month a current-month
+    run distributes the previous month, and a past-month run always distributes the full
+    month. It deletes that window's ``gpu_distributed`` daily summary rows and writes new
+    rows to ``rates_to_usage``, so the aggregate and the UI summaries must cover the same
+    window, not only the run's own dates.
+    """
+
+    def _distribute_and_update(self, summary_range, date_helper=DateHelper):
+        """Run distribute_costs_and_update_ui_summary (RTU) with GPU distribution on; return the UI summary mock."""
+        updater = OCPCostModelCostUpdater(schema=self.schema, provider=self.ocp_provider)
+        updater._distribution_info = {"distribution_type": "cpu", metric_constants.GPU_UNALLOCATED: True}
+
+        def run_via_postgres(accessor, sql, bind_params=None):
+            # gpu_distributed is routed through Trino; run the self_hosted_sql template on PostgreSQL
+            # instead, as _GPUDistributionFixtures._run_gpu_distribution does.
+            accessor._prepare_and_execute_raw_sql_query(
+                accessor._table_map["line_item_daily_summary"], sql, bind_params, operation="INSERT (test)"
+            )
+
+        populate_ui = OCPReportDBAccessor.populate_ui_summary_tables
+        with (
+            patch(
+                "masu.database.ocp_report_db_accessor.OCPReportDBAccessor._reporting_period_has_gpu_data",
+                return_value=True,
+            ),
+            patch("masu.util.ocp.common.trino_table_exists", return_value=True),
+            override_settings(ONPREM=True),
+            patch("masu.database.ocp_report_db_accessor.DateHelper", date_helper),
+            patch.object(
+                OCPReportDBAccessor, "_execute_trino_multipart_sql_query", autospec=True, side_effect=run_via_postgres
+            ),
+            patch.object(
+                OCPReportDBAccessor, "populate_ui_summary_tables", autospec=True, side_effect=populate_ui
+            ) as ui_summary,
+        ):
+            updater.distribute_costs_and_update_ui_summary(summary_range, use_rtu=True)
+        return ui_summary
+
+    def _daily_summary_gpu_by_namespace(self):
+        with schema_context(self.schema):
+            distributed_in_rtu = RatesToUsage.objects.filter(
+                source_uuid=self.provider_uuid,
+                usage_start=self.usage_start,
+                node=self.NODE,
+                monthly_cost_type="gpu_distributed",
+            ).exists()
+            self.assertTrue(distributed_in_rtu, "the GPU distribution did not run: no gpu_distributed rows in RTU")
+            rows = OCPUsageLineItemDailySummary.objects.filter(
+                source_uuid=self.provider_uuid,
+                usage_start=self.usage_start,
+                node=self.NODE,
+                cost_model_rate_type="gpu_distributed",
+            ).exclude(namespace="GPU unallocated")
+            return {
+                namespace: float(total)
+                for namespace, total in rows.values("namespace")
+                .annotate(total=Sum("distributed_cost"))
+                .values_list("namespace", "total")
+            }
+
+    @staticmethod
+    def _windows(ui_summary):
+        return {(call.args[1].start_date, call.args[1].end_date) for call in ui_summary.call_args_list}
+
+    def test_day2_previous_month_distribution_reaches_daily_summary(self):
+        """Day 2: the previous month's GPU distribution lands in that month's daily summary and UI summaries."""
+        self._seed_gpu_rtu_source_rows()
+        self._seed_gpu_usage_rows()
+        current_start = DateHelper().this_month_start.date()
+        run = SummaryRangeConfig(start_date=current_start, end_date=current_start + timedelta(days=1))
+
+        ui_summary = self._distribute_and_update(run, date_helper=_Day2DateHelper)
+
+        by_namespace = self._daily_summary_gpu_by_namespace()
+        self.assertAlmostEqual(by_namespace.get("proj-a", 0), 37.0, places=2, msg=by_namespace)
+        self.assertAlmostEqual(by_namespace.get("proj-b", 0), 63.0, places=2, msg=by_namespace)
+        self.assertIn((self.start_date, self.end_date), self._windows(ui_summary))
+
+    def test_day2_rerun_finds_the_previous_month_finalized(self):
+        """A second day-2 run sees the aggregated rows and does not redistribute the previous month."""
+        self._seed_gpu_rtu_source_rows()
+        self._seed_gpu_usage_rows()
+        current_start = DateHelper().this_month_start.date()
+        self._distribute_and_update(
+            SummaryRangeConfig(start_date=current_start, end_date=current_start + timedelta(days=1)),
+            date_helper=_Day2DateHelper,
+        )
+        with self.assertLogs("masu.database.ocp_report_db_accessor", level="INFO") as logs:
+            self._distribute_and_update(
+                SummaryRangeConfig(start_date=current_start, end_date=current_start + timedelta(days=1)),
+                date_helper=_Day2DateHelper,
+            )
+        self.assertTrue(any("previous month already finalized" in line for line in logs.output))
+
+    def test_partial_past_month_run_keeps_the_whole_month_distribution(self):
+        """A past-month run over its last days still leaves the month's GPU distribution in the daily summary."""
+        self._seed_gpu_rtu_source_rows()
+        self._seed_gpu_usage_rows()
+        run = SummaryRangeConfig(start_date=self.end_date - timedelta(days=1), end_date=self.end_date)
+
+        ui_summary = self._distribute_and_update(run)
+
+        by_namespace = self._daily_summary_gpu_by_namespace()
+        self.assertAlmostEqual(by_namespace.get("proj-a", 0), 37.0, places=2, msg=by_namespace)
+        self.assertAlmostEqual(by_namespace.get("proj-b", 0), 63.0, places=2, msg=by_namespace)
+        self.assertIn((self.start_date, self.end_date), self._windows(ui_summary))
+
+    def test_full_month_run_does_not_duplicate_distributed_rows(self):
+        """When the run's own dates cover the GPU rows, the main aggregate and the full-month step
+        both write them; the daily summary must hold them once."""
+        self._seed_gpu_rtu_source_rows()
+        self._seed_gpu_usage_rows()
+
+        ui_summary = self._distribute_and_update(
+            SummaryRangeConfig(start_date=self.start_date, end_date=self.end_date)
+        )
+
+        by_namespace = self._daily_summary_gpu_by_namespace()
+        self.assertAlmostEqual(by_namespace.get("proj-a", 0), 37.0, places=2, msg=by_namespace)
+        self.assertAlmostEqual(by_namespace.get("proj-b", 0), 63.0, places=2, msg=by_namespace)
+        # The run's window is the distribution's window: no extra UI summary refresh.
+        self.assertEqual(len(ui_summary.call_args_list), 1)
 
 
 class TestBreakdownSQLFixes(_ReportPeriodMixin, MasuTestCase):
@@ -1064,11 +1263,12 @@ class TestBreakdownPopulationSQL(_ReportPeriodMixin, MasuTestCase):
     # H1 regression: Distribution source namespaces in project subtree
     # ------------------------------------------------------------------
     def test_project_subtree_excludes_distribution_sources(self):
-        """[H1] Project leaves must not include Worker/Storage/Network/GPU namespaces.
+        """[H1] Project leaves must not include Worker/Storage/Network/GPU namespaces once distributed.
 
         These namespaces are distribution sources whose costs appear under
-        overhead via distributed rows. Including them in project causes
-        double-counting in the tree total.
+        overhead via distributed rows. Including them in project on a day their
+        distribution ran causes double-counting in the tree total. (On a day it
+        did not run, they keep their cost in project: TestBreakdownMonthlyRatesRTU.)
         """
         with schema_context(self.schema):
             project_leaves = self._breakdown_qs(top_category="project", depth=4)
@@ -1084,6 +1284,169 @@ class TestBreakdownPopulationSQL(_ReportPeriodMixin, MasuTestCase):
             f"Distribution source namespaces found in project subtree: {source_ns_list}. "
             "This causes double-counting with the overhead subtree.",
         )
+
+    # ------------------------------------------------------------------
+    # P1 regression: depth-4/5 leaf paths must be unique per namespace/node
+    # ------------------------------------------------------------------
+    def test_depth4_paths_unique_per_namespace(self):
+        """[P1] Project leaf paths must be unique per namespace, not just per rate name.
+
+        Before the fix, two namespaces charged the same cost-model rate (the
+        common case -- a single rate applies to every namespace) produced
+        identical `path` strings at depth 4, since `path` was built only from
+        the rate category and custom_name. This caused the tree view
+        (OCPCostBreakdownView._build_tree, keyed by `path`) to silently drop
+        every namespace but the last one sharing a path.
+
+        NOTE: path uniqueness only needs to hold *within* a single
+        (usage_start, cluster_id) -- OCPCostBreakdownView builds one tree per
+        date group, and the SQL docstring states multi-cluster sources
+        produce multiple per-cluster roots. The same path legitimately
+        recurs across different days/clusters, since usage_start/cluster_id
+        are separate columns, not path segments.
+        """
+        with schema_context(self.schema):
+            project_leaves = list(
+                self._breakdown_qs(depth=4, top_category="project").values(
+                    "usage_start", "cluster_id", "namespace", "path"
+                )
+            )
+
+        distinct_namespaces = {row["namespace"] for row in project_leaves}
+        if len(distinct_namespaces) < 2:
+            self.skipTest("Need at least 2 namespaces sharing a rate to exercise path disambiguation")
+
+        by_day_and_cluster = defaultdict(list)
+        for row in project_leaves:
+            by_day_and_cluster[(row["usage_start"], row["cluster_id"])].append(row["path"])
+
+        for (usage_start, cluster_id), paths in by_day_and_cluster.items():
+            self.assertEqual(
+                len(paths),
+                len(set(paths)),
+                f"Depth-4 project leaf paths collide across namespaces on {usage_start} "
+                f"for cluster {cluster_id}: {paths}. "
+                "The tree view will silently drop rows with duplicate paths.",
+            )
+        for row in project_leaves:
+            self.assertIn(
+                row["namespace"],
+                row["path"],
+                f"namespace {row['namespace']!r} is not embedded in path {row['path']!r}",
+            )
+
+    def test_depth5_paths_unique_per_recipient(self):
+        """[P1] Overhead leaf paths must be unique per distribution recipient.
+
+        Same class of bug as test_depth4_paths_unique_per_namespace, but for
+        depth-5 overhead leaves, whose recipient is identified by namespace
+        and/or node depending on distribution type. Scoped per
+        (usage_start, cluster_id) for the same reason as above.
+        """
+        with schema_context(self.schema):
+            overhead_leaves = list(
+                self._breakdown_qs(depth=5, top_category="overhead").values(
+                    "usage_start", "cluster_id", "namespace", "node", "path"
+                )
+            )
+        if len(overhead_leaves) < 2:
+            self.skipTest("Need at least 2 overhead leaves to exercise path disambiguation")
+
+        by_day_and_cluster = defaultdict(list)
+        for row in overhead_leaves:
+            by_day_and_cluster[(row["usage_start"], row["cluster_id"])].append(row["path"])
+
+        for (usage_start, cluster_id), paths in by_day_and_cluster.items():
+            self.assertEqual(
+                len(paths),
+                len(set(paths)),
+                f"Depth-5 overhead leaf paths collide across recipients on {usage_start} "
+                f"for cluster {cluster_id}: {paths}.",
+            )
+
+    # ------------------------------------------------------------------
+    # GA readiness audit regression: path/parent_path must not truncate
+    # ------------------------------------------------------------------
+    def test_worst_case_path_length_does_not_truncate(self):
+        """[GA audit] Max-length namespace+node+custom_name must not exceed path column width.
+
+        namespace/node on rates_to_usage allow up to 253 chars each (k8s name
+        convention) and custom_name allows 50. The depth-4 and depth-5 path
+        expressions concatenate namespace + node + custom_name plus fixed
+        segment prefixes, so the worst case is 577 (depth 4) / 603 (depth 5,
+        the longest distribution type and breakdown category)
+        chars -- both exceed the CharField(max_length=512) this column used
+        to have. If path/parent_path ever regress to a bounded CharField,
+        this test must fail with a StringDataRightTruncation error rather
+        than silently passing. See docs/agent/ga-readiness-review-patterns.md
+        pattern 6.
+        """
+        long_namespace = "n" * 253
+        long_node = "d" * 253
+        long_custom_name = "c" * 50
+
+        with schema_context(self.schema):
+            RatesToUsage.objects.create(
+                source_uuid_id=self.provider_uuid,
+                report_period_id=self.rp.id,
+                usage_start=self.start_date,
+                usage_end=self.start_date,
+                cluster_id=self.rp.cluster_id,
+                namespace=long_namespace,
+                node=long_node,
+                custom_name=long_custom_name,
+                metric_type="cpu_usage",
+                calculated_cost=Decimal("12.34"),
+            )
+            RatesToUsage.objects.create(
+                source_uuid_id=self.provider_uuid,
+                report_period_id=self.rp.id,
+                usage_start=self.start_date,
+                usage_end=self.start_date,
+                cluster_id=self.rp.cluster_id,
+                namespace=long_namespace,
+                node=long_node,
+                custom_name=long_custom_name,
+                metric_type="cpu_usage",
+                cost_model_rate_type="Infrastructure",
+                # A distributed row carries its distribution type here (a monthly rate's
+                # type, e.g. Node_Core_Month, marks a rate row, which is a project leaf).
+                monthly_cost_type="platform_distributed",
+                distributed_cost=Decimal("56.78"),
+            )
+
+        with (
+            patch("masu.database.ocp_report_db_accessor.trino_table_exists", return_value=False),
+            patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor.schema_exists_trino", return_value=False),
+        ):
+            with OCPReportDBAccessor(self.schema) as accessor:
+                accessor.populate_ui_summary_tables(
+                    SummaryRangeConfig(start_date=self.start_date, end_date=self.end_date),
+                    self.provider_uuid,
+                    tables=["reporting_ocp_cost_breakdown_p"],
+                )
+
+        expected_depth4_path = f"project.usage_cost.{long_namespace}.{long_node}.{long_custom_name}"
+        expected_depth5_path = (
+            f"overhead.platform_distributed.infrastructure.{long_namespace}.{long_node}.{long_custom_name}"
+        )
+        self.assertEqual(len(expected_depth4_path), 577)
+        self.assertEqual(len(expected_depth5_path), 603)
+
+        with schema_context(self.schema):
+            depth4_paths = list(
+                self._breakdown_qs(depth=4, top_category="project", namespace=long_namespace).values_list(
+                    "path", flat=True
+                )
+            )
+            depth5_paths = list(
+                self._breakdown_qs(depth=5, top_category="overhead", namespace=long_namespace).values_list(
+                    "path", flat=True
+                )
+            )
+
+        self.assertEqual(depth4_paths, [expected_depth4_path], "Depth-4 path was truncated or malformed")
+        self.assertEqual(depth5_paths, [expected_depth5_path], "Depth-5 path was truncated or malformed")
 
     # ------------------------------------------------------------------
     # Tree structure: valid depths
@@ -1213,6 +1576,207 @@ class TestBreakdownPopulationSQL(_ReportPeriodMixin, MasuTestCase):
         )
 
 
+class TestBreakdownMonthlyRatesRTU(_ReportPeriodMixin, MasuTestCase):
+    """The cost breakdown must hold the cost of monthly rates and add up to the cluster's cost.
+
+    Rows of monthly rates (Node, Cluster, PVC, OCP_VM, Tag, ...) carry their rate type in
+    monthly_cost_type, as distributed rows carry their distribution type. The breakdown SQL
+    took monthly_cost_type IS NULL as "not distributed" and left every monthly rate's own
+    cost out of the tree (seen in ephemeral, 2026-11-28: the tree held 60,789.67 of a
+    cluster's 104,863.78 for October).
+    """
+
+    PROJECT = "breakdown-monthly-proj"
+    OTHER_PROJECT = "breakdown-monthly-proj-2"
+    NODE = "breakdown-monthly-node"
+
+    def setUp(self):
+        super().setUp()
+        rp = self._get_report_period()
+        self.provider_uuid = self.ocp_provider.uuid
+        self.day = rp.report_period_start.date()
+        updater = OCPCostModelCostUpdater(schema=self.schema, provider=self.ocp_provider)
+        self.cost_model_id = updater._cost_model_id
+        if not self.cost_model_id:
+            self.skipTest("No cost model for OCP provider")
+        common = dict(
+            report_period_id=rp.id,
+            source_uuid_id=self.provider_uuid,
+            usage_start=self.day,
+            usage_end=self.day,
+            node=self.NODE,
+            cluster_id=rp.cluster_id,
+            cluster_alias=rp.cluster_alias,
+            cost_model_id=self.cost_model_id,
+        )
+        rows = [
+            # A usage rate and two monthly rates on a project namespace.
+            dict(
+                namespace=self.PROJECT,
+                custom_name="cpu-usage",
+                metric_type="cpu",
+                cost_model_rate_type="Supplementary",
+                calculated_cost=Decimal("10"),
+            ),
+            dict(
+                namespace=self.PROJECT,
+                custom_name="node-month",
+                metric_type="cpu",
+                cost_model_rate_type="Infrastructure",
+                monthly_cost_type="Node",
+                calculated_cost=Decimal("20"),
+            ),
+            dict(
+                namespace=self.PROJECT,
+                custom_name="gpu-month",
+                metric_type="gpu",
+                cost_model_rate_type="Infrastructure",
+                monthly_cost_type="Tag",
+                calculated_cost=Decimal("5"),
+            ),
+            # The node rate's unallocated share, distributed to the project (+8 there, -8 on the source).
+            dict(
+                namespace="Worker unallocated",
+                custom_name="node-month",
+                metric_type="cpu",
+                cost_model_rate_type="Infrastructure",
+                monthly_cost_type="Node",
+                calculated_cost=Decimal("8"),
+            ),
+            dict(
+                namespace=self.PROJECT,
+                custom_name="node-month",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("8"),
+            ),
+            dict(
+                namespace="Worker unallocated",
+                custom_name="node-month",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("-8"),
+            ),
+            # Distribution also writes rows that net to zero: a pair on the source namespace (unnamed,
+            # as the worker distribution writes them) and a pair across two projects.
+            dict(
+                namespace="Worker unallocated",
+                custom_name="",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("3"),
+            ),
+            dict(
+                namespace="Worker unallocated",
+                custom_name="",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("-3"),
+            ),
+            dict(
+                namespace=self.PROJECT,
+                custom_name="cluster-month",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("-2"),
+            ),
+            dict(
+                namespace=self.OTHER_PROJECT,
+                custom_name="cluster-month",
+                metric_type="cpu",
+                cost_model_rate_type="worker_distributed",
+                monthly_cost_type="worker_distributed",
+                distributed_cost=Decimal("2"),
+            ),
+            # Unallocated GPU cost with no GPU distribution that day: it is distributed only for a
+            # complete month (on the 2nd of the next one), and never when the cost model turns it off.
+            dict(
+                namespace="GPU unallocated",
+                custom_name="gpu-month",
+                metric_type="gpu",
+                cost_model_rate_type="Infrastructure",
+                monthly_cost_type="Tag",
+                calculated_cost=Decimal("6"),
+            ),
+        ]
+        with schema_context(self.schema):
+            RatesToUsage.objects.filter(source_uuid=self.provider_uuid, usage_start=self.day).delete()
+            for row in rows:
+                RatesToUsage.objects.create(**common, **row)
+        summary_range = SummaryRangeConfig(start_date=self.day, end_date=self.day)
+        with (
+            patch("masu.database.ocp_report_db_accessor.trino_table_exists", return_value=False),
+            patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor.schema_exists_trino", return_value=False),
+        ):
+            with OCPReportDBAccessor(self.schema) as accessor:
+                accessor.populate_ui_summary_tables(
+                    summary_range, self.provider_uuid, tables=["reporting_ocp_cost_breakdown_p"]
+                )
+
+    def _breakdown(self, **filters):
+        with schema_context(self.schema):
+            return list(
+                OCPCostUIBreakDownP.objects.filter(source_uuid=self.provider_uuid, usage_start=self.day, **filters)
+            )
+
+    @staticmethod
+    def _total(rows):
+        return sum((row.cost_value or Decimal(0)) + (row.distributed_cost or Decimal(0)) for row in rows)
+
+    def test_monthly_rates_are_project_leaves(self):
+        """Each monthly rate on a project namespace is a project.usage_cost leaf holding its cost."""
+        leaves = {
+            row.custom_name: row.cost_value
+            for row in self._breakdown(depth=4, top_category="project", namespace=self.PROJECT)
+        }
+        self.assertEqual(leaves, {"cpu-usage": Decimal("10"), "node-month": Decimal("20"), "gpu-month": Decimal("5")})
+
+    def test_tree_adds_up_to_the_cluster_cost(self):
+        """The root holds the cluster's cost: every rate's cost, the distributed share counted once."""
+        with schema_context(self.schema):
+            rtu = RatesToUsage.objects.filter(source_uuid=self.provider_uuid, usage_start=self.day).aggregate(
+                calculated=Sum("calculated_cost"), distributed=Sum("distributed_cost")
+            )
+        cluster_cost = (rtu["calculated"] or Decimal(0)) + (rtu["distributed"] or Decimal(0))
+        self.assertEqual(cluster_cost, Decimal("49"))
+        self.assertEqual(self._total(self._breakdown(depth=1)), cluster_cost)
+        self.assertEqual(self._total(self._breakdown(depth=2, top_category="project")), Decimal("41"))
+        self.assertEqual(self._total(self._breakdown(depth=2, top_category="overhead")), Decimal("8"))
+
+    def test_undistributed_source_namespace_is_a_project(self):
+        """A source namespace whose distribution did not run that day keeps its cost, rate by rate."""
+        project_namespaces = {row.namespace for row in self._breakdown(depth=4, top_category="project")}
+        self.assertIn("GPU unallocated", project_namespaces)
+        self.assertNotIn("Worker unallocated", project_namespaces)  # its distribution ran that day
+        gpu = {row.custom_name: row.cost_value for row in self._breakdown(depth=4, namespace="GPU unallocated")}
+        self.assertEqual(gpu, {"gpu-month": Decimal("6")})
+
+    def test_distributed_rows_stay_out_of_the_project_leaves(self):
+        """Distributed rows are overhead only: no project leaf carries a distribution type."""
+        rate_types = {row.cost_model_rate_type for row in self._breakdown(depth=4, top_category="project")}
+        self.assertFalse(rate_types & {"worker_distributed", "platform_distributed", "gpu_distributed"}, rate_types)
+
+    def test_overhead_is_the_net_distributed_cost_of_projects(self):
+        """Overhead leaves hold what each project received, net: nothing from the source namespace."""
+        leaves = {
+            (row.namespace, row.custom_name): row.distributed_cost
+            for row in self._breakdown(depth=5, top_category="overhead")
+        }
+        self.assertEqual(
+            leaves,
+            {
+                (self.PROJECT, "node-month"): Decimal("8"),
+                (self.PROJECT, "cluster-month"): Decimal("-2"),
+                (self.OTHER_PROJECT, "cluster-month"): Decimal("2"),
+            },
+        )
+
+
 # ---------------------------------------------------------------------------
 # Markup double-count regression (PR #6163 maintainer review,
 # pullrequestreview-4910210286): with the RTU flag on, _update_markup_cost()
@@ -1271,17 +1835,26 @@ class TestMarkupDistributionDoubleCountRTU(_ReportPeriodMixin, MasuTestCase):
     def _seed_infra_cost_on_category(self, cost_category_name=None, namespace=None):
         """Set a known, nonzero infrastructure_raw_cost on a base usage row
         (cost_model_rate_type IS NULL) matching the given category or
-        namespace. Returns the amount seeded.
+        namespace. Returns the *total* infrastructure_raw_cost across every
+        row matching that category/namespace in [start_date, end_date] --
+        not just the amount this call seeds.
 
         'Platform' is a real cost_category already present on baseline
-        on-prem usage rows, so the existing row is reused directly. The
-        synthetic 'Worker unallocated'/'Storage unattributed'/'Network
-        unattributed' namespaces are normally produced by upstream
-        production SQL (unallocated-capacity detection), not present as raw
-        usage rows in this fixture -- clone an existing base row's shape and
-        relabel it, since this test only needs a (cost_model_rate_type IS
-        NULL, infrastructure_raw_cost=200) source row for the *_infra CTE,
-        not realistic usage/capacity numbers.
+        on-prem usage rows, so the existing row is reused directly -- but
+        the standing on-prem fixture can have *multiple* Platform-tagged
+        rows (one per node/day), each with its own pre-existing, nonzero
+        infrastructure_raw_cost. Returning only the seeded $200 (and
+        ignoring the others) previously made downstream expected-total
+        calculations under-count the real pool by however much those other
+        rows contributed, causing flaky, baseline-dependent assertion
+        failures. The synthetic 'Worker unallocated'/'Storage
+        unattributed'/'Network unattributed' namespaces are normally
+        produced by upstream production SQL (unallocated-capacity
+        detection), not present as raw usage rows in this fixture -- clone
+        an existing base row's shape and relabel it, since this test only
+        needs a (cost_model_rate_type IS NULL, infrastructure_raw_cost=200)
+        source row for the *_infra CTE, not realistic usage/capacity
+        numbers.
         """
         self.infra_raw_cost = Decimal("200.00")
         with schema_context(self.schema):
@@ -1300,7 +1873,7 @@ class TestMarkupDistributionDoubleCountRTU(_ReportPeriodMixin, MasuTestCase):
                 OCPUsageLineItemDailySummary.objects.filter(uuid=row.uuid).update(
                     infrastructure_raw_cost=self.infra_raw_cost
                 )
-                return self.infra_raw_cost
+                return self._total_infra_cost_for(cost_category_name=cost_category_name, namespace=namespace)
 
             if not namespace:
                 self.skipTest(
@@ -1330,7 +1903,29 @@ class TestMarkupDistributionDoubleCountRTU(_ReportPeriodMixin, MasuTestCase):
             template.monthly_cost_type = None
             template.distributed_cost = None
             template.save()
-        return self.infra_raw_cost
+        return self._total_infra_cost_for(cost_category_name=cost_category_name, namespace=namespace)
+
+    def _total_infra_cost_for(self, cost_category_name=None, namespace=None):
+        """Sum infrastructure_raw_cost across all base usage rows matching
+        the given category/namespace in [start_date, end_date]. See
+        _seed_infra_cost_on_category for why this must be a real total
+        rather than just the newly-seeded amount.
+        """
+        with schema_context(self.schema):
+            qs = OCPUsageLineItemDailySummary.objects.filter(
+                source_uuid=self.provider_uuid,
+                usage_start__gte=self.start_date,
+                usage_start__lte=self.end_date,
+                cost_model_rate_type__isnull=True,
+            )
+            if cost_category_name:
+                qs = qs.filter(cost_category__name=cost_category_name)
+            if namespace:
+                qs = qs.filter(namespace=namespace)
+            total = qs.aggregate(t=Sum(Coalesce(F("infrastructure_raw_cost"), Value(0, output_field=DecimalField()))))[
+                "t"
+            ]
+        return total or Decimal(0)
 
     def _run_markup_and_distribution(self, distribution_info):
         """Run the same orchestration order production code uses: markup
@@ -1351,6 +1946,18 @@ class TestMarkupDistributionDoubleCountRTU(_ReportPeriodMixin, MasuTestCase):
         """Independently compute the correct pool total (rate-cost rows,
         excluding markup, + infra_raw_cost + markup counted exactly once)
         and compare it against what distribution actually produced.
+
+        rate_cost_total intentionally spans *all* monthly_cost_type values
+        (usage rows where it is NULL, and monthly rows like 'Node'/
+        'Cluster'): the on-prem baseline fixture can have real per-month
+        Node/Cluster costs already applied to Platform-tagged
+        infrastructure, and those get swept into the same
+        platform_distributed pool by distribute_platform_cost_rtu.sql. This
+        test doesn't clear those rows (only test_platform_zero_rate_pool_*
+        in TestInfraOnlyFallbackDistributionRTU simulates a fully zeroed-out
+        cost model), so the independently-computed expected total must
+        account for them too, or it silently under-counts the real pool by
+        however much the baseline fixture happens to contribute.
         """
         with schema_context(self.schema):
             rate_cost_total = RatesToUsage.objects.filter(
@@ -1358,7 +1965,6 @@ class TestMarkupDistributionDoubleCountRTU(_ReportPeriodMixin, MasuTestCase):
                 source_uuid=self.provider_uuid,
                 usage_start__gte=self.start_date,
                 usage_start__lte=self.end_date,
-                monthly_cost_type__isnull=True,
             ).exclude(metric_type="markup").aggregate(t=Sum("calculated_cost"))["t"] or Decimal(0)
             expected_markup = infra_cost * self.MARKUP_RATE
             expected_total = rate_cost_total + infra_cost + expected_markup
@@ -1636,13 +2242,21 @@ class TestInfraOnlyFallbackDistributionRTU(_ReportPeriodMixin, MasuTestCase):
         """Force the 'zero non-markup rate' condition by deleting any
         consumption-rate RTU rows for the given namespace/category/cluster,
         leaving only markup rows (if any) behind.
+
+        Deletes across *all* monthly_cost_type values (usage rows where it
+        is NULL, and monthly rows like 'Node'/'Cluster'), not just usage
+        rows -- a markup-only cost model has zero rates of every kind, and
+        the on-prem baseline fixture's real per-month Node/Cluster costs on
+        Platform-tagged infrastructure would otherwise survive this delete
+        and keep contributing real dollars to the "zero rate" pool this
+        test constructs, inflating the expected/actual comparison far
+        beyond the amount this test itself seeds.
         """
         with schema_context(self.schema):
             qs = RatesToUsage.objects.filter(
                 source_uuid=self.provider_uuid,
                 usage_start__gte=self.start_date,
                 usage_start__lte=self.end_date,
-                monthly_cost_type__isnull=True,
             ).exclude(metric_type="markup")
             if namespace:
                 qs = qs.filter(namespace=namespace)
@@ -1676,6 +2290,36 @@ class TestInfraOnlyFallbackDistributionRTU(_ReportPeriodMixin, MasuTestCase):
                 qs = qs.filter(cluster_id=cluster_id)
             return qs.aggregate(t=Sum("distributed_cost"))["t"] or Decimal(0)
 
+    def _measure_infra_pool(self, namespace=None, cost_category_name=None):
+        """Sum infrastructure_raw_cost across all *existing* base usage rows
+        (cost_model_rate_type IS NULL) for the given namespace/category
+        within [start_date, end_date].
+
+        The standing on-prem baseline fixture (seeded once for the whole
+        test session) can already contain real, nonzero-cost rows for these
+        namespaces/categories -- e.g. genuine 'Platform' overhead usage --
+        so the true zero-rate pool this test's distribution call must
+        redistribute is "whatever already exists" plus whatever this test
+        additionally seeds, not solely the row(s) the test itself creates.
+        Call this *before* seeding to get the pre-existing baseline, which
+        the caller then adds its own seeded amount to.
+        """
+        with schema_context(self.schema):
+            qs = OCPUsageLineItemDailySummary.objects.filter(
+                source_uuid=self.provider_uuid,
+                usage_start__gte=self.start_date,
+                usage_start__lte=self.end_date,
+                cost_model_rate_type__isnull=True,
+            )
+            if namespace:
+                qs = qs.filter(namespace=namespace)
+            if cost_category_name:
+                qs = qs.filter(cost_category__name=cost_category_name)
+            total = qs.aggregate(t=Sum(Coalesce(F("infrastructure_raw_cost"), Value(0, output_field=DecimalField()))))[
+                "t"
+            ]
+        return total or Decimal(0)
+
     def test_worker_zero_rate_pool_is_distributed_and_negated_exactly(self):
         """A markup-only cost model (zero non-markup Worker rates) must not
         strand the infra+markup pool -- it must be fully distributed to
@@ -1684,13 +2328,14 @@ class TestInfraOnlyFallbackDistributionRTU(_ReportPeriodMixin, MasuTestCase):
         JOIN to worker_total_rate produced zero rows for the whole pool,
         so nothing was distributed or negated at all.
         """
+        baseline_infra = self._measure_infra_pool(namespace="Worker unallocated")
         self._seed_infra_row(namespace="Worker unallocated", infra_raw_cost=Decimal("200.00"))
         self._delete_non_markup_rtu(namespace="Worker unallocated")
 
         self._run_markup_and_distribution({"distribution_type": "cpu", "platform_cost": True, "worker_cost": True})
 
-        expected_markup = Decimal("200.00") * self.MARKUP_RATE
-        expected_pool = Decimal("200.00") + expected_markup
+        total_infra = baseline_infra + Decimal("200.00")
+        expected_pool = total_infra * (1 + self.MARKUP_RATE)
         net_total = self._net_total("worker_distributed")
         self.assertAlmostEqual(
             float(net_total),
@@ -1701,6 +2346,8 @@ class TestInfraOnlyFallbackDistributionRTU(_ReportPeriodMixin, MasuTestCase):
         with schema_context(self.schema):
             recipient_total = RatesToUsage.objects.filter(
                 source_uuid=self.provider_uuid,
+                usage_start__gte=self.start_date,
+                usage_start__lte=self.end_date,
                 monthly_cost_type="worker_distributed",
             ).exclude(namespace="Worker unallocated").aggregate(t=Sum("distributed_cost"))["t"] or Decimal(0)
         self.assertAlmostEqual(
@@ -1723,13 +2370,14 @@ class TestInfraOnlyFallbackDistributionRTU(_ReportPeriodMixin, MasuTestCase):
         without proving either side actually ran. Checking recipient_total
         directly catches that vacuous-pass case.
         """
-        expected_markup = Decimal("200.00") * self.MARKUP_RATE
-        expected_pool = Decimal("200.00") + expected_markup
+        baseline_infra = self._measure_infra_pool(cost_category_name="Platform")
         self._seed_infra_row(cost_category_name="Platform", infra_raw_cost=Decimal("200.00"))
         self._delete_non_markup_rtu(cost_category_name="Platform")
 
         self._run_markup_and_distribution({"distribution_type": "cpu", "platform_cost": True, "worker_cost": True})
 
+        total_infra = baseline_infra + Decimal("200.00")
+        expected_pool = total_infra * (1 + self.MARKUP_RATE)
         net_total = self._net_total("platform_distributed")
         self.assertAlmostEqual(
             float(net_total),
@@ -1740,6 +2388,8 @@ class TestInfraOnlyFallbackDistributionRTU(_ReportPeriodMixin, MasuTestCase):
         with schema_context(self.schema):
             recipient_total = RatesToUsage.objects.filter(
                 source_uuid=self.provider_uuid,
+                usage_start__gte=self.start_date,
+                usage_start__lte=self.end_date,
                 monthly_cost_type="platform_distributed",
             ).exclude(cost_category__name="Platform").aggregate(t=Sum("distributed_cost"))["t"] or Decimal(0)
         self.assertAlmostEqual(

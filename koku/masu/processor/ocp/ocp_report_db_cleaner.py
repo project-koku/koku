@@ -7,6 +7,7 @@ import logging
 from datetime import date
 
 from django.conf import settings
+from django_tenants.utils import schema_context
 
 from api.common import log_json
 from koku.database import cascade_delete
@@ -15,6 +16,7 @@ from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.processor import is_ocp_tag_cleanup_disabled
 from reporting.models import TRINO_MANAGED_TABLES
 from reporting.provider.ocp.models import UI_SUMMARY_TABLES
+from reporting.provider.ocp.rates_to_usage_deletes import delete_rates_to_usage_for_report_periods
 from reporting.provider.ocp.self_hosted_models import get_self_hosted_table_names
 
 LOG = logging.getLogger(__name__)
@@ -85,7 +87,17 @@ class OCPReportDBCleaner:
             )
 
             if not simulate:
+                # rates_to_usage has no FK to its report period: delete its rows explicitly first.
+                delete_rates_to_usage_for_report_periods(usage_period_objs)
                 cascade_delete(usage_period_objs.query.model, usage_period_objs)
+
+                # OCPCostUIBreakDownP.source_uuid is a FK to TenantAPIProvider only (no
+                # relation to OCPUsageReportPeriod), so the cascade_delete() walk above
+                # cannot reach it. Delete explicitly to avoid orphaned breakdown rows.
+                from reporting.provider.ocp.models import OCPCostUIBreakDownP
+
+                with schema_context(self._schema):
+                    OCPCostUIBreakDownP.objects.filter(source_uuid=provider_uuid).delete()
 
                 # For on-prem, also delete from self-hosted tables
                 if settings.ONPREM:
@@ -137,7 +149,9 @@ class OCPReportDBCleaner:
                 del_count = drop_expired_partitions(self._schema, table_names, partition_from)
                 LOG.info(log_json(msg="deleted table partitions", count=del_count, schema=self._schema))
 
-                # Remove all data related to the report period
+                # Remove all data related to the report period. rates_to_usage has no FK to its
+                # report period: rows outside the dropped partitions are deleted explicitly first.
+                delete_rates_to_usage_for_report_periods(all_usage_periods)
                 cascade_delete(all_usage_periods.query.model, all_usage_periods)
                 LOG.info(
                     log_json(
