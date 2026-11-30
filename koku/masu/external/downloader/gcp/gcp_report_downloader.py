@@ -464,49 +464,7 @@ class GCPReportDownloader(ReportDownloaderBase, DownloaderInterface):
                 raise GCPReportDownloaderError(msg) from err
             paths_list.append(full_local_path)
         else:
-            try:
-                filename = os.path.splitext(key)[0]
-                partition_date = filename.split("_")[-1]
-                query = f"""
-                    SELECT {self.build_query_select_statement()}
-                    FROM `{self.table_name}`
-                    WHERE DATE(_PARTITIONTIME) = '{partition_date}'
-                    """
-                client = BigQueryRESTClient()
-                query_job = client.query(query)
-            except BigQueryRESTError as err:
-                msg = "Could not query table for billing information."
-                extra_context = {"schema": self.customer_name, "response": err.message}
-                LOG.warning(log_json(self.tracing_id, msg=msg, context=self.context, **extra_context), exc_info=err)
-                raise GCPReportDownloaderError(msg) from err
-            except UnboundLocalError as e:
-                msg = f"Error recovering start and end date from csv key ({key})."
-                raise GCPReportDownloaderError(msg) from e
-            try:
-                column_list = GCP_COLUMN_LIST.copy()
-                column_list.append("partition_date")
-                for i, rows in enumerate(batch(query_job, settings.PARQUET_PROCESSING_BATCH_SIZE)):
-                    full_local_path = self._get_local_file_path(directory_path, partition_date, i)
-                    msg = f"downloading subset of {partition_date} to {full_local_path}"
-                    LOG.info(log_json(self.tracing_id, msg=msg, context=self.context))
-                    with open(full_local_path, "w") as f:
-                        writer = csv.writer(f)
-                        writer.writerow(column_list)
-                        writer.writerows(rows)
-                    paths_list.append(full_local_path)
-            except OSError as exc:
-                msg = (
-                    "Could not create GCP billing data csv file."
-                    f"\n  Provider: {self._provider_uuid}"
-                    f"\n  Customer: {self.customer_name}"
-                    f"\n  Response: {exc}"
-                )
-                raise GCPReportDownloaderError(msg) from exc
-            except BigQueryRESTError as err:
-                msg = "Could not query table for billing information."
-                extra_context = {"schema": self.customer_name, "response": err.message}
-                LOG.warning(log_json(self.tracing_id, msg=msg, context=self.context, **extra_context), exc_info=err)
-                raise GCPReportDownloaderError(msg) from err
+            paths_list = self._download_bigquery_file(key, directory_path)
 
         file_names, date_range = create_daily_archives(
             self.tracing_id,
@@ -520,6 +478,55 @@ class GCPReportDownloader(ReportDownloaderBase, DownloaderInterface):
         )
 
         return key, None, DateHelper().today, file_names, date_range
+
+    def _download_bigquery_file(self, key, directory_path):
+        """Query BigQuery and save the partition rows to local CSV files."""
+        try:
+            filename = os.path.splitext(key)[0]
+            partition_date = filename.split("_")[-1]
+            query = f"""
+                SELECT {self.build_query_select_statement()}
+                FROM `{self.table_name}`
+                WHERE DATE(_PARTITIONTIME) = '{partition_date}'
+                """
+            client = BigQueryRESTClient()
+            query_job = client.query(query)
+        except BigQueryRESTError as err:
+            msg = "Could not query table for billing information."
+            extra_context = {"schema": self.customer_name, "response": err.message}
+            LOG.warning(log_json(self.tracing_id, msg=msg, context=self.context, **extra_context), exc_info=err)
+            raise GCPReportDownloaderError(msg) from err
+        except UnboundLocalError as error:
+            msg = f"Error recovering start and end date from csv key ({key})."
+            raise GCPReportDownloaderError(msg) from error
+
+        paths_list = []
+        try:
+            column_list = GCP_COLUMN_LIST.copy()
+            column_list.append("partition_date")
+            for i, rows in enumerate(batch(query_job, settings.PARQUET_PROCESSING_BATCH_SIZE)):
+                full_local_path = self._get_local_file_path(directory_path, partition_date, i)
+                msg = f"downloading subset of {partition_date} to {full_local_path}"
+                LOG.info(log_json(self.tracing_id, msg=msg, context=self.context))
+                with open(full_local_path, "w") as file_handle:
+                    writer = csv.writer(file_handle)
+                    writer.writerow(column_list)
+                    writer.writerows(rows)
+                paths_list.append(full_local_path)
+        except OSError as error:
+            msg = (
+                "Could not create GCP billing data csv file."
+                f"\n  Provider: {self._provider_uuid}"
+                f"\n  Customer: {self.customer_name}"
+                f"\n  Response: {error}"
+            )
+            raise GCPReportDownloaderError(msg) from error
+        except BigQueryRESTError as err:
+            msg = "Could not query table for billing information."
+            extra_context = {"schema": self.customer_name, "response": err.message}
+            LOG.warning(log_json(self.tracing_id, msg=msg, context=self.context, **extra_context), exc_info=err)
+            raise GCPReportDownloaderError(msg) from err
+        return paths_list
 
     def _get_local_directory_path(self):
         """

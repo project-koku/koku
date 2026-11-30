@@ -12,6 +12,46 @@ from googleapiclient.errors import HttpError
 BIGQUERY_SCOPE = "https://www.googleapis.com/auth/bigquery"
 
 
+def _decode_boolean(value):
+    return value if isinstance(value, bool) else value.lower() == "true"
+
+
+def _decode_timestamp(value):
+    value = str(value)
+    try:
+        timestamp = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        epoch_microseconds = int(decimal.Decimal(value) * 1_000_000)
+        timestamp = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(
+            microseconds=epoch_microseconds
+        )
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=datetime.timezone.utc)
+    return timestamp.astimezone(datetime.timezone.utc)
+
+
+def _decode_json(value):
+    return json.loads(value) if isinstance(value, str) else value
+
+
+_FIELD_DECODERS = {
+    "INTEGER": int,
+    "INT64": int,
+    "FLOAT": float,
+    "FLOAT64": float,
+    "NUMERIC": decimal.Decimal,
+    "BIGNUMERIC": decimal.Decimal,
+    "BOOLEAN": _decode_boolean,
+    "BOOL": _decode_boolean,
+    "DATE": datetime.date.fromisoformat,
+    "DATETIME": datetime.datetime.fromisoformat,
+    "TIMESTAMP": _decode_timestamp,
+    "TIME": datetime.time.fromisoformat,
+    "BYTES": base64.b64decode,
+    "JSON": _decode_json,
+}
+
+
 class BigQueryRESTError(Exception):
     """An error returned by the BigQuery REST API."""
 
@@ -171,30 +211,8 @@ class BigQueryRESTClient:
                 for index, nested_field in enumerate(nested_fields)
                 if index < len(nested_cells)
             }
-        if field_type in ("INTEGER", "INT64"):
-            return int(value)
-        if field_type in ("FLOAT", "FLOAT64"):
-            return float(value)
-        if field_type in ("NUMERIC", "BIGNUMERIC"):
-            return decimal.Decimal(value)
-        if field_type in ("BOOLEAN", "BOOL"):
-            return value if isinstance(value, bool) else value.lower() == "true"
-        if field_type == "DATE":
-            return datetime.date.fromisoformat(value)
-        if field_type == "DATETIME":
-            return datetime.datetime.fromisoformat(value)
-        if field_type == "TIMESTAMP":
-            timestamp = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if timestamp.tzinfo is None:
-                timestamp = timestamp.replace(tzinfo=datetime.timezone.utc)
-            return timestamp.astimezone(datetime.timezone.utc)
-        if field_type == "TIME":
-            return datetime.time.fromisoformat(value)
-        if field_type == "BYTES":
-            return base64.b64decode(value)
-        if field_type == "JSON":
-            return json.loads(value) if isinstance(value, str) else value
-        return value
+        decoder = _FIELD_DECODERS.get(field_type)
+        return decoder(value) if decoder else value
 
     @staticmethod
     def _execute(request):

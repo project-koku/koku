@@ -181,9 +181,7 @@ class GCPProviderTestCase(TestCase):
     @patch("providers.gcp.provider.google.auth.default")
     def test_cost_usage_source_is_reachable_no_table_id_notready(self, mock_auth, mock_discovery, mock_bigquery):
         """Test that cost_usage_source_is_reachable succeeds."""
-        mock_bigquery.return_value.list_tables.return_value = [
-            {"tableReference": {"tableId": "abc_1234"}}
-        ]
+        mock_bigquery.return_value.list_tables.return_value = [{"tableReference": {"tableId": "abc_1234"}}]
         gcp_creds = MagicMock()
         mock_auth.return_value = (gcp_creds, MagicMock())
         mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
