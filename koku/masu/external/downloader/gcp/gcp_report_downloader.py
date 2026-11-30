@@ -15,7 +15,6 @@ import pandas as pd
 from dateutil.relativedelta import relativedelta
 from django.conf import settings
 from django.db.utils import DataError
-from google.cloud import bigquery
 from google.cloud import storage
 from google.cloud.exceptions import GoogleCloudError
 from rest_framework.exceptions import ValidationError
@@ -34,6 +33,8 @@ from masu.util.common import CreateDailyArchivesError
 from masu.util.common import get_path_prefix
 from masu.util.gcp.common import add_label_columns
 from masu.util.gcp.common import GCP_COLUMN_LIST
+from providers.gcp.bigquery_rest import BigQueryRESTClient
+from providers.gcp.bigquery_rest import BigQueryRESTError
 from providers.gcp.provider import GCPProvider
 
 DATA_DIR = Config.TMP_DIR
@@ -252,17 +253,17 @@ class GCPReportDownloader(ReportDownloaderBase, DownloaderInterface):
         """
         mapping = {}
         try:
-            client = bigquery.Client()
+            client = BigQueryRESTClient()
             export_partition_date_query = f"""
                 SELECT DATE(_PARTITIONTIME) AS partition_date, DATETIME(max(export_time))
                 FROM `{self.table_name}`
                 WHERE DATE(_PARTITIONTIME) BETWEEN '{self.scan_start}'
                 AND '{self.scan_end}' GROUP BY partition_date ORDER BY partition_date
             """
-            eq_result = client.query(export_partition_date_query).result()
+            eq_result = client.query(export_partition_date_query)
             for row in eq_result:
                 mapping[row[0]] = row[1].replace(tzinfo=settings.UTC)
-        except GoogleCloudError as err:
+        except BigQueryRESTError as err:
             msg = "could not query table for partition date information"
             extra_context = {"schema": self.customer_name, "response": err.message}
             LOG.warning(log_json(self.tracing_id, msg=msg, context=self.context, **extra_context), exc_info=err)
@@ -471,9 +472,9 @@ class GCPReportDownloader(ReportDownloaderBase, DownloaderInterface):
                     FROM `{self.table_name}`
                     WHERE DATE(_PARTITIONTIME) = '{partition_date}'
                     """
-                client = bigquery.Client()
-                query_job = client.query(query).result()
-            except GoogleCloudError as err:
+                client = BigQueryRESTClient()
+                query_job = client.query(query)
+            except BigQueryRESTError as err:
                 msg = "Could not query table for billing information."
                 extra_context = {"schema": self.customer_name, "response": err.message}
                 LOG.warning(log_json(self.tracing_id, msg=msg, context=self.context, **extra_context), exc_info=err)
@@ -501,6 +502,11 @@ class GCPReportDownloader(ReportDownloaderBase, DownloaderInterface):
                     f"\n  Response: {exc}"
                 )
                 raise GCPReportDownloaderError(msg) from exc
+            except BigQueryRESTError as err:
+                msg = "Could not query table for billing information."
+                extra_context = {"schema": self.customer_name, "response": err.message}
+                LOG.warning(log_json(self.tracing_id, msg=msg, context=self.context, **extra_context), exc_info=err)
+                raise GCPReportDownloaderError(msg) from err
 
         file_names, date_range = create_daily_archives(
             self.tracing_id,

@@ -4,13 +4,11 @@ import os
 import shutil
 import tempfile
 from unittest.mock import patch
-from unittest.mock import PropertyMock
 from uuid import uuid4
 
 from dateutil.relativedelta import relativedelta
 from django.conf import settings
 from faker import Faker
-from google.cloud.exceptions import GoogleCloudError
 from rest_framework.exceptions import ValidationError
 
 from masu.config import Config
@@ -22,6 +20,7 @@ from masu.external.downloader.gcp.gcp_report_downloader import GCPReportDownload
 from masu.test import MasuTestCase
 from masu.util.common import CreateDailyArchivesError
 from masu.util.common import date_range_pair
+from providers.gcp.bigquery_rest import BigQueryRESTError
 from reporting_common.models import CostUsageReportManifest
 
 FAKE = Faker()
@@ -78,10 +77,10 @@ class GCPReportDownloaderTest(MasuTestCase):
         shutil.rmtree(Config.TMP_DIR, ignore_errors=True)
 
     @patch("masu.external.downloader.gcp.gcp_report_downloader.os.makedirs")
-    @patch("masu.external.downloader.gcp.gcp_report_downloader.bigquery")
+    @patch("masu.external.downloader.gcp.gcp_report_downloader.BigQueryRESTClient")
     def test_download_file_failure_on_file_open(self, mock_bigquery, mock_makedirs):
         """Assert download_file successful scenario"""
-        mock_bigquery.Client.return_value.query.return_value.result.return_value = ["a", "b", "c", "d"]
+        mock_bigquery.return_value.query.return_value = [["a", "b", "c", "d"]]
         key = "202011_1234_2020-12-05:2020-12-08.csv"
         downloader = self.downloader
         with patch("masu.external.downloader.gcp.gcp_report_downloader.open") as mock_open:
@@ -100,10 +99,10 @@ class GCPReportDownloaderTest(MasuTestCase):
         self.assertEqual(local_name, report_name)
 
     @patch("masu.external.downloader.gcp.gcp_report_downloader.os.makedirs")
-    @patch("masu.external.downloader.gcp.gcp_report_downloader.bigquery")
+    @patch("masu.external.downloader.gcp.gcp_report_downloader.BigQueryRESTClient")
     def test_download_file_success(self, mock_bigquery, mock_makedirs):
         """Assert download_file successful scenario"""
-        mock_bigquery.client.return_value.query.return_value = ["This", "test"]
+        mock_bigquery.return_value.query.return_value = [["This", "test"]]
         key = "202011_1234_2020-12-05:2020-12-08.csv"
         downloader = self.downloader
         with patch("masu.external.downloader.gcp.gcp_report_downloader.open"):
@@ -117,10 +116,10 @@ class GCPReportDownloaderTest(MasuTestCase):
                 self.assertEqual(full_path, key)
 
     @patch("masu.external.downloader.gcp.gcp_report_downloader.os.makedirs")
-    @patch("masu.external.downloader.gcp.gcp_report_downloader.bigquery")
+    @patch("masu.external.downloader.gcp.gcp_report_downloader.BigQueryRESTClient")
     def test_download_file_success_end_date_today(self, mock_bigquery, mock_makedirs):
         """Assert download_file successful scenario"""
-        mock_bigquery.client.return_value.query.return_value = ["This", "test"]
+        mock_bigquery.return_value.query.return_value = [["This", "test"]]
         partition_date = self.today.date()
         export_time = self.today
         key = f"202011_{partition_date}_{export_time}.csv"
@@ -142,8 +141,8 @@ class GCPReportDownloaderTest(MasuTestCase):
         downloader = self.downloader
         err_msg = "GCP Error"
         expected_error_msg = "Could not query table for billing information."
-        with patch("masu.external.downloader.gcp.gcp_report_downloader.bigquery") as bigquery:
-            bigquery.Client.side_effect = GoogleCloudError(err_msg)
+        with patch("masu.external.downloader.gcp.gcp_report_downloader.BigQueryRESTClient") as bigquery:
+            bigquery.side_effect = BigQueryRESTError(err_msg)
             with self.assertRaisesRegex(GCPReportDownloaderError, expected_error_msg):
                 downloader.download_file(key)
 
@@ -153,8 +152,8 @@ class GCPReportDownloaderTest(MasuTestCase):
         key = "202011_1234_2020-12-05:2020-12-08.csv"
         downloader = self.downloader
         err_msg = "GCP Error"
-        with patch("masu.external.downloader.gcp.gcp_report_downloader.bigquery") as bigquery:
-            bigquery.Client.side_effect = UnboundLocalError(err_msg)
+        with patch("masu.external.downloader.gcp.gcp_report_downloader.BigQueryRESTClient") as bigquery:
+            bigquery.side_effect = UnboundLocalError(err_msg)
             with self.assertRaises(GCPReportDownloaderError):
                 downloader.download_file(key)
 
@@ -314,8 +313,8 @@ class GCPReportDownloaderTest(MasuTestCase):
         downloader = self.downloader
         err_msg = "GCP Error"
         expected_error_msg = "could not query table for partition date information"
-        with patch("masu.external.downloader.gcp.gcp_report_downloader.bigquery") as bigquery:
-            bigquery.Client.side_effect = GoogleCloudError(err_msg)
+        with patch("masu.external.downloader.gcp.gcp_report_downloader.BigQueryRESTClient") as bigquery:
+            bigquery.side_effect = BigQueryRESTError(err_msg)
             with self.assertRaisesRegex(GCPReportDownloaderError, expected_error_msg):
                 downloader.bigquery_export_to_partition_mapping()
 
@@ -324,10 +323,8 @@ class GCPReportDownloaderTest(MasuTestCase):
         key = datetime.date.today()
         now_utc = datetime.datetime.now(tz=settings.UTC)
         mocked_result = [[key, now_utc]]
-        with patch(
-            "masu.external.downloader.gcp.gcp_report_downloader.bigquery", new_callable=PropertyMock
-        ) as mock_bigquery:
-            mock_bigquery.Client.return_value.query.return_value.result.return_value = mocked_result
+        with patch("masu.external.downloader.gcp.gcp_report_downloader.BigQueryRESTClient") as mock_bigquery:
+            mock_bigquery.return_value.query.return_value = mocked_result
             downloader = self.downloader
             mapping = downloader.bigquery_export_to_partition_mapping()
             self.assertEqual(mapping, {key: now_utc})
