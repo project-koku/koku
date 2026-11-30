@@ -307,3 +307,31 @@ class ExpiredDataRemoverTest(MasuTestCase):
         logging.disable(logging.CRITICAL)
 
         self.assertEqual(count_records, CostUsageReportManifest.objects.count())
+
+    @patch("masu.processor.expired_data_remover.refresh_sources_cache_on_commit")
+    def test_manifest_purge_refreshes_the_sources_cache(self, mock_refresh):
+        """The purge deletes through compiled SQL, which emits no signal for the trigger to catch."""
+        remover = ExpiredDataRemover(self.schema, Provider.PROVIDER_AWS)
+
+        remover.remove()
+
+        mock_refresh.assert_called_with(self.schema, reason="manifest-purge")
+
+    @patch("masu.processor.aws.aws_report_db_cleaner.AWSReportDBCleaner.purge_expired_report_data")
+    @patch("masu.processor.expired_data_remover.refresh_sources_cache_on_commit")
+    def test_manifest_purge_for_one_provider_refreshes_the_sources_cache(self, mock_refresh, _):
+        """The per provider purge drops the same cached list."""
+        remover = ExpiredDataRemover(self.schema, Provider.PROVIDER_AWS)
+
+        remover.remove(provider_uuid=self.aws_provider_uuid)
+
+        mock_refresh.assert_called_with(self.schema, reason="manifest-purge")
+
+    @patch("masu.processor.expired_data_remover.refresh_sources_cache_on_commit")
+    def test_a_simulated_purge_keeps_the_sources_cache(self, mock_refresh):
+        """A simulation deletes nothing, so there is nothing to refresh."""
+        remover = ExpiredDataRemover(self.schema, Provider.PROVIDER_AWS)
+
+        remover.remove(simulate=True)
+
+        mock_refresh.assert_not_called()
