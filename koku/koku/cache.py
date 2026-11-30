@@ -88,6 +88,21 @@ def bump_cache_generation(schema_name, cache_key_prefix):
     except ValueError:
         # No counter yet, so the prefix holds nothing worth dropping.
         generation = get_cache_generation(schema_name, cache_key_prefix)
+    if generation is None:
+        # `IGNORE_EXCEPTIONS` on the cache turns a Redis failure into a None
+        # here, which leaves the responses cached under the current generation
+        # reachable until they expire. The suppression itself has to stay: the
+        # read path calls `get_cache_generation` on every request, and an
+        # unreachable Redis has to degrade to "no cache" rather than fail the
+        # view. A dropped invalidation is still not an info-level event.
+        LOG.warning(
+            log_json(
+                msg="failed to bump cache generation, cached responses stay until they expire",
+                schema=schema_name,
+                cache_key_prefix=cache_key_prefix,
+            )
+        )
+        return None
     LOG.info(
         log_json(
             msg="bumped cache generation",

@@ -448,6 +448,15 @@ class CacheGenerationTest(IamTestCase):
 
         self.assertEqual(generation, self.cache.get(key))
 
+    def test_a_bump_that_does_not_land_is_not_reported_as_one(self):
+        """`IGNORE_EXCEPTIONS` hides a Redis failure behind a None, the log must not."""
+        with patch.object(self.cache, "incr", return_value=None):
+            with self.assertLogs("koku.cache", level="WARNING") as logs:
+                generation = bump_cache_generation(self.schema_name, SOURCES_CACHE_PREFIX)
+
+        self.assertIsNone(generation)
+        self.assertIn("failed to bump cache generation", logs.output[0])
+
     def test_generations_do_not_leak_across_tenants_or_prefixes(self):
         """Each tenant and prefix owns its own counter."""
         other_schema = "org2222222"
