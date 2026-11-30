@@ -29,8 +29,8 @@ class BigQueryCostTest(MasuTestCase):
         expected_dict[0] = expected_value
         mocked_value = [expected_dict]
         url = reverse("bigquery_cost", kwargs={"source_uuid": self.gcp_provider_uuid})
-        with patch("masu.api.bigquery_cost.bigquery") as bigquery:
-            bigquery.Client.return_value.query.return_value.result.return_value = mocked_value
+        with patch("masu.api.bigquery_cost.BigQueryRESTClient") as bigquery:
+            bigquery.return_value.query.return_value = mocked_value
             response = self.client.get(url)
         body = response.json()
         mapping = body.get("monthly_invoice_cost_mapping")
@@ -49,8 +49,8 @@ class BigQueryCostTest(MasuTestCase):
         expected_dict[0] = expected_cost + expected_credit
         mocked_value = [expected_dict]
         url = reverse("bigquery_cost", kwargs={"source_uuid": self.gcp_provider_uuid}) + "?daily"
-        with patch("masu.api.bigquery_cost.bigquery") as bigquery:
-            bigquery.Client.return_value.query.return_value.result.return_value = mocked_value
+        with patch("masu.api.bigquery_cost.BigQueryRESTClient") as bigquery:
+            bigquery.return_value.query.return_value = mocked_value
             response = self.client.get(url)
         body = response.json()
         self.assertIsNotNone(body)
