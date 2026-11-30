@@ -28,10 +28,11 @@ RUN INSTALL_PKGS="cmake gcc-toolset-12-gcc-c++ ninja-build zlib-devel" && \
 
 WORKDIR /src/arrow
 COPY apache-arrow/ ./
-RUN ARROW_XSIMD_URL=file:///cachi2/output/deps/generic/xsimd-14.2.0.tar.gz \
-    ARROW_URIPARSER_URL=file:///cachi2/output/deps/generic/uriparser-1.0.2.tar.bz2 \
-    ARROW_RAPIDJSON_URL=file:///cachi2/output/deps/generic/rapidjson-232389d4f1012dddec4ef84861face2d2ba85709.tar.gz \
-    ARROW_SIMDJSON_URL=file:///cachi2/output/deps/generic/simdjson-v4.6.4.tar.gz \
+# Bound Arrow's parallel compiler jobs to fit the 8 GiB Konflux build container.
+RUN ARROW_XSIMD_URL=file:///prefetch/output/deps/generic/xsimd-14.2.0.tar.gz \
+    ARROW_URIPARSER_URL=file:///prefetch/output/deps/generic/uriparser-1.0.2.tar.bz2 \
+    ARROW_RAPIDJSON_URL=file:///prefetch/output/deps/generic/rapidjson-232389d4f1012dddec4ef84861face2d2ba85709.tar.gz \
+    ARROW_SIMDJSON_URL=file:///prefetch/output/deps/generic/simdjson-v4.6.4.tar.gz \
     cmake -S cpp -B /build/arrow \
         --preset ninja-release-python-minimal \
         -DCMAKE_INSTALL_PREFIX=/opt/arrow \
@@ -43,7 +44,7 @@ RUN ARROW_XSIMD_URL=file:///cachi2/output/deps/generic/xsimd-14.2.0.tar.gz \
         -DARROW_FILESYSTEM=ON \
         -Dxsimd_SOURCE=BUNDLED \
         -Duriparser_SOURCE=BUNDLED && \
-    cmake --build /build/arrow --target install --parallel "$(nproc)"
+    cmake --build /build/arrow --target install --parallel 4
 
 FROM registry.access.redhat.com/ubi9-minimal:9.9-1794467051 AS base
 
@@ -91,13 +92,17 @@ WORKDIR ${APP_ROOT}
 # Install the complete default category from the Pipfile.lock export, using only
 # Hermeto-prefetched source archives and build dependencies.
 COPY requirements-onprem.txt .
+# Keep Cargo's config writable while using its Hermeto-prefetched source directory.
 # Prebuild NumPy and SciPy once from their hash-locked Hermeto sources. The
 # Statsmodels build environment also needs SciPy, so expose these local wheels
 # to avoid compiling the same native packages again.
 RUN microdnf -y --setopt=tsflags=nodocs --setopt=install_weak_deps=0 install \
         cmake gcc gcc-gfortran libffi-devel libzstd-devel lz4-devel ninja-build openblas-devel \
         openssl-devel pkgconf-pkg-config postgresql-devel rust-toolset && \
-    . /cachi2/cachi2.env && \
+    . /prefetch/prefetch.env && \
+    export CARGO_HOME=/tmp/koku-cargo-home && \
+    mkdir -p "$CARGO_HOME" && \
+    cp /prefetch/output/.cargo/config.toml "$CARGO_HOME/config.toml" && \
     unset PIP_NO_CACHE_DIR && \
     grep '^numpy==' requirements-onprem.txt > /tmp/numpy-build-requirements.txt && \
     grep '^scipy==' requirements-onprem.txt > /tmp/scipy-build-requirements.txt && \
