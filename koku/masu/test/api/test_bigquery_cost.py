@@ -13,6 +13,7 @@ from django.urls import reverse
 from api.models import Provider
 from masu.api.bigquery_cost import get_total
 from masu.test import MasuTestCase
+from providers.gcp.bigquery_rest import BigQueryRESTError
 
 
 @override_settings(ROOT_URLCONF="masu.urls")
@@ -91,3 +92,14 @@ class BigQueryCostTest(MasuTestCase):
         """Test the GET bigquery totals returns None."""
         total = get_total(None, None)
         self.assertIsNone(total)
+
+    @patch("koku.middleware.MASU", return_value=True)
+    def test_query_error_returns_bad_request(self, _):
+        """Return a client error when BigQuery rejects the REST query."""
+        url = reverse("bigquery_cost", kwargs={"source_uuid": self.gcp_provider_uuid})
+        with patch("masu.api.bigquery_cost.BigQueryRESTClient") as bigquery:
+            bigquery.return_value.query.side_effect = BigQueryRESTError("query failed")
+            response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"Error": "query failed"})

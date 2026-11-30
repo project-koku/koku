@@ -158,6 +158,20 @@ class GCPReportDownloaderTest(MasuTestCase):
             with self.assertRaises(GCPReportDownloaderError):
                 downloader.download_file(key)
 
+    @patch("masu.external.downloader.gcp.gcp_report_downloader.os.makedirs")
+    def test_download_file_query_result_error(self, _):
+        """Translate errors raised while consuming REST query rows."""
+        key = "202011_1234_2020-12-05:2020-12-08.csv"
+
+        def failing_rows():
+            raise BigQueryRESTError("GCP Error")
+            yield
+
+        with patch("masu.external.downloader.gcp.gcp_report_downloader.BigQueryRESTClient") as bigquery:
+            bigquery.return_value.query.return_value = failing_rows()
+            with self.assertRaisesRegex(GCPReportDownloaderError, "Could not query table"):
+                self.downloader.download_file(key)
+
     @patch("masu.external.downloader.gcp.gcp_report_downloader.GCPProvider")
     def test_download_with_unreachable_source(self, gcp_provider):
         """Assert errors correctly when source is unreachable."""
