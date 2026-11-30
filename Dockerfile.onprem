@@ -15,8 +15,8 @@ RUN INSTALL=/usr/bin/install ./configure --prefix=/usr && \
     make install
 
 # Build the Arrow C++ SDK needed by PyArrow from the pinned Apache Arrow source.
-# The minimal preset keeps compute and CSV support, which PyArrow requires. JSON
-# and filesystem support are unused by Koku's PyArrow-backed pandas strings.
+# The minimal preset keeps compute and CSV support. PyArrow's _fs extension also
+# requires Arrow's local filesystem API; cloud filesystem adapters stay disabled.
 FROM registry.access.redhat.com/ubi9/ubi:9.9 AS arrow-build
 
 USER root
@@ -30,13 +30,17 @@ WORKDIR /src/arrow
 COPY apache-arrow/ ./
 RUN ARROW_XSIMD_URL=file:///cachi2/output/deps/generic/xsimd-14.2.0.tar.gz \
     ARROW_URIPARSER_URL=file:///cachi2/output/deps/generic/uriparser-1.0.2.tar.bz2 \
+    ARROW_RAPIDJSON_URL=file:///cachi2/output/deps/generic/rapidjson-232389d4f1012dddec4ef84861face2d2ba85709.tar.gz \
+    ARROW_SIMDJSON_URL=file:///cachi2/output/deps/generic/simdjson-v4.6.4.tar.gz \
     cmake -S cpp -B /build/arrow \
         --preset ninja-release-python-minimal \
         -DCMAKE_INSTALL_PREFIX=/opt/arrow \
         -DCMAKE_INSTALL_LIBDIR=lib \
         -DARROW_DEPENDENCY_SOURCE=SYSTEM \
-        -DARROW_JSON=OFF \
-        -DARROW_FILESYSTEM=OFF \
+        -DRapidJSON_SOURCE=BUNDLED \
+        -Dsimdjson_SOURCE=BUNDLED \
+        -DARROW_JSON=ON \
+        -DARROW_FILESYSTEM=ON \
         -Dxsimd_SOURCE=BUNDLED \
         -Duriparser_SOURCE=BUNDLED && \
     cmake --build /build/arrow --target install --parallel "$(nproc)"
@@ -63,8 +67,10 @@ ENV SUMMARY="Koku is the Cost Management application" \
 # Very minimal set of packages
 # glibc-langpack-en is needed to set locale to en_US and disable warning about it
 # gcc to compile some python packages (e.g. ciso8601)
+# libpq is needed by the source-built psycopg2 package at runtime
+# OpenBLAS and libgfortran are needed by the source-built NumPy/SciPy packages
 # shadow-utils to make useradd available
-RUN INSTALL_PKGS="python3.12 python3.12-devel glibc-langpack-en gcc-c++ shadow-utils openssl-libs zlib libzstd" && \
+RUN INSTALL_PKGS="python3.12 python3.12-devel glibc-langpack-en gcc-c++ shadow-utils openssl-libs zlib libzstd libpq openblas openblas-serial libgfortran" && \
     microdnf -y --setopt=tsflags=nodocs --setopt=install_weak_deps=0 install $INSTALL_PKGS && \
     rpm -V $INSTALL_PKGS && \
     microdnf -y clean all --enablerepo='*'
@@ -85,11 +91,25 @@ WORKDIR ${APP_ROOT}
 # Install the complete default category from the Pipfile.lock export, using only
 # Hermeto-prefetched source archives and build dependencies.
 COPY requirements-onprem.txt .
+# Prebuild NumPy and SciPy once from their hash-locked Hermeto sources. The
+# Statsmodels build environment also needs SciPy, so expose these local wheels
+# to avoid compiling the same native packages again.
 RUN microdnf -y --setopt=tsflags=nodocs --setopt=install_weak_deps=0 install \
         cmake gcc gcc-gfortran libffi-devel libzstd-devel lz4-devel ninja-build openblas-devel \
         openssl-devel pkgconf-pkg-config postgresql-devel rust-toolset && \
-    . /prefetch/prefetch.env && \
+    . /cachi2/cachi2.env && \
     unset PIP_NO_CACHE_DIR && \
+    grep '^numpy==' requirements-onprem.txt > /tmp/numpy-build-requirements.txt && \
+    grep '^scipy==' requirements-onprem.txt > /tmp/scipy-build-requirements.txt && \
+    mkdir -p /tmp/koku-prefetched-wheels && \
+    export PIP_FIND_LINKS="${PIP_FIND_LINKS} /tmp/koku-prefetched-wheels" && \
+    ${APP_ROOT}/.venv/bin/pip wheel --require-hashes --no-deps \
+        --wheel-dir /tmp/koku-prefetched-wheels -r /tmp/numpy-build-requirements.txt && \
+    ${APP_ROOT}/.venv/bin/pip wheel --require-hashes --no-deps \
+        --wheel-dir /tmp/koku-prefetched-wheels -r /tmp/scipy-build-requirements.txt && \
+    ${APP_ROOT}/.venv/bin/pip install --no-index --no-deps \
+        /tmp/koku-prefetched-wheels/numpy-*.whl \
+        /tmp/koku-prefetched-wheels/scipy-*.whl && \
     PKG_CONFIG_PATH=/usr/lib/pkgconfig \
     CMAKE_PREFIX_PATH=/opt/arrow \
     CMAKE_GENERATOR=Ninja \

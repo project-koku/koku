@@ -7,3 +7,9 @@ artifacts:
   - download_url: https://github.com/uriparser/uriparser/releases/download/uriparser-1.0.2/uriparser-1.0.2.tar.bz2
     checksum: sha256:dd2e4843f43de6f5aedf430e530f1e2d159eba8ca4d64c2787af1c20f707a9e4
     filename: uriparser-1.0.2.tar.bz2
+  - download_url: https://github.com/miloyip/rapidjson/archive/232389d4f1012dddec4ef84861face2d2ba85709.tar.gz
+    checksum: sha256:b9290a9a6d444c8e049bd589ab804e0ccf2b05dc5984a19ed5ae75d090064806
+    filename: rapidjson-232389d4f1012dddec4ef84861face2d2ba85709.tar.gz
+  - download_url: https://github.com/simdjson/simdjson/archive/refs/tags/v4.6.4.tar.gz
+    checksum: sha256:b091107844fe928158c5c2265c20360fff312889ddf7ebc4528a0f0f8f2ff9cd
+    filename: simdjson-v4.6.4.tar.gz
