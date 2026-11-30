@@ -96,6 +96,8 @@ COPY requirements-onprem.txt .
 # Prebuild NumPy and SciPy once from their hash-locked Hermeto sources. The
 # Statsmodels build environment also needs SciPy, so expose these local wheels
 # to avoid compiling the same native packages again.
+# Limit SciPy's Ninja jobs to fit the Konflux build container and show
+# compiler progress in the build log.
 RUN microdnf -y --setopt=tsflags=nodocs --setopt=install_weak_deps=0 install \
         cmake gcc gcc-gfortran libffi-devel libzstd-devel lz4-devel ninja-build openblas-devel \
         openssl-devel pkgconf-pkg-config postgresql-devel rust-toolset && \
@@ -106,11 +108,12 @@ RUN microdnf -y --setopt=tsflags=nodocs --setopt=install_weak_deps=0 install \
     unset PIP_NO_CACHE_DIR && \
     grep '^numpy==' requirements-onprem.txt > /tmp/numpy-build-requirements.txt && \
     grep '^scipy==' requirements-onprem.txt > /tmp/scipy-build-requirements.txt && \
+    sed -i 's/$/ --config-settings=compile-args=-j4/' /tmp/scipy-build-requirements.txt && \
     mkdir -p /tmp/koku-prefetched-wheels && \
     export PIP_FIND_LINKS="${PIP_FIND_LINKS} /tmp/koku-prefetched-wheels" && \
     ${APP_ROOT}/.venv/bin/pip wheel --require-hashes --no-deps \
         --wheel-dir /tmp/koku-prefetched-wheels -r /tmp/numpy-build-requirements.txt && \
-    ${APP_ROOT}/.venv/bin/pip wheel --require-hashes --no-deps \
+    ${APP_ROOT}/.venv/bin/pip --verbose wheel --require-hashes --no-deps \
         --wheel-dir /tmp/koku-prefetched-wheels -r /tmp/scipy-build-requirements.txt && \
     ${APP_ROOT}/.venv/bin/pip install --no-index --no-deps \
         /tmp/koku-prefetched-wheels/numpy-*.whl \
