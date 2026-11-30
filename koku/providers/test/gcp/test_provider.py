@@ -262,6 +262,25 @@ class GCPProviderTestCase(TestCase):
         with self.assertRaises(ValidationError):
             provider.cost_usage_source_is_reachable(credentials_param, billing_source_param)
 
+    @patch("providers.gcp.provider.BigQueryRESTClient")
+    @patch("providers.gcp.provider.discovery")
+    @patch("providers.gcp.provider.google.auth.default")
+    def test_cost_usage_source_is_reachable_unexpected_rest_error(self, mock_auth, mock_discovery, mock_bigquery):
+        """Report unexpected BigQuery REST failures as validation errors."""
+        mock_bigquery.return_value.list_tables.side_effect = BigQueryRESTError("GCP Error", status_code=500)
+        gcp_creds = MagicMock()
+        mock_auth.return_value = (gcp_creds, MagicMock())
+        mock_discovery.build.return_value.projects.return_value.testIamPermissions.return_value.execute.return_value.get.return_value = (  # noqa: E501
+            REQUIRED_IAM_PERMISSIONS
+        )
+        provider = GCPProvider()
+
+        with self.assertRaisesRegex(ValidationError, "table query check failed"):
+            provider.cost_usage_source_is_reachable(
+                {"project_id": FAKE.word()},
+                {"dataset": FAKE.word()},
+            )
+
     def test_update_data_source(self):
         """Test that the GCP datasource is updated for given dataset."""
         source_id = 13
