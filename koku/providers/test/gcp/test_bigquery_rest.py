@@ -5,6 +5,7 @@ from unittest.mock import call
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+import httplib2
 from django.test import SimpleTestCase
 from googleapiclient.errors import HttpError
 
@@ -70,14 +71,12 @@ class BigQueryRESTClientTest(SimpleTestCase):
                     projectId="project",
                     jobId="job-123",
                     timeoutMs=10000,
-                    maxResults=1000,
                     location="US",
                 ),
                 call(
                     projectId="project",
                     jobId="job-123",
                     pageToken="next-page",
-                    maxResults=1000,
                     location="US",
                 ),
             ],
@@ -178,6 +177,7 @@ class BigQueryRESTClientTest(SimpleTestCase):
         self.assertEqual(list(client.query("SELECT @day", parameters)), [])
         request_body = client.service.jobs.return_value.query.call_args.kwargs["body"]
         self.assertEqual(request_body["parameterMode"], "NAMED")
+        self.assertNotIn("maxResults", request_body)
         self.assertEqual(
             request_body["queryParameters"],
             [
@@ -205,6 +205,17 @@ class BigQueryRESTClientTest(SimpleTestCase):
         )
         with self.assertRaisesRegex(BigQueryRESTError, "did not include a job ID"):
             list(client.query("SELECT 1"))
+
+        with self.assertRaisesRegex(ValueError, "query parameter 'missing' cannot be None"):
+            BigQueryRESTClient._query_parameter(("missing", "STRING", None))
+
+    def test_iter_query_rows_requires_job_id_for_pagination(self):
+        """Raise a client error instead of leaking KeyError for incomplete page metadata."""
+        client = BigQueryRESTClient.__new__(BigQueryRESTClient)
+        response = {"rows": [], "pageToken": "next-page"}
+
+        with self.assertRaisesRegex(BigQueryRESTError, "page token but no job ID"):
+            list(client._iter_query_rows(response, {}, [], None))
 
     def test_decode_field_supports_repeated_nested_and_scalar_values(self):
         """Decode nested, repeated, and JSON fields and expose named row access."""
@@ -264,8 +275,26 @@ class BigQueryRESTClientTest(SimpleTestCase):
             BigQueryRESTClient._execute(request)
         self.assertEqual(error.exception.message, "Access denied")
         self.assertEqual(error.exception.status_code, 403)
+        request.execute.assert_called_once_with(num_retries=3)
 
         request.execute.side_effect = HttpError(response, b"not-json", "https://example")
         with self.assertRaises(BigQueryRESTError) as fallback_error:
             BigQueryRESTClient._execute(request)
         self.assertEqual(fallback_error.exception.message, "Forbidden")
+        request.execute.assert_called_with(num_retries=3)
+
+    def test_execute_translates_transport_errors(self):
+        """Convert exhausted transport failures to the downloader's BigQuery error type."""
+        request = MagicMock()
+        errors = (httplib2.HttpLib2Error("network failure"), OSError("connection reset"))
+
+        for error in errors:
+            with self.subTest(error=error):
+                request.execute.side_effect = error
+                with self.assertRaises(BigQueryRESTError) as raised:
+                    BigQueryRESTClient._execute(request)
+
+                self.assertIn("transport error", raised.exception.message)
+                self.assertIs(raised.exception.__cause__, error)
+                self.assertIsNone(raised.exception.status_code)
+                request.execute.assert_called_with(num_retries=3)

@@ -5,11 +5,13 @@ import decimal
 import json
 
 import google.auth
+import httplib2
 from googleapiclient import discovery
 from googleapiclient.errors import HttpError
 
 
 BIGQUERY_SCOPE = "https://www.googleapis.com/auth/bigquery"
+HTTP_REQUEST_RETRIES = 3
 
 
 def _decode_boolean(value):
@@ -111,7 +113,7 @@ class BigQueryRESTClient:
 
     def query(self, sql, query_parameters=None):
         """Run a standard SQL query and return a page-backed row iterator."""
-        body = {"query": sql, "useLegacySql": False, "timeoutMs": 10000, "maxResults": 1000}
+        body = {"query": sql, "useLegacySql": False, "timeoutMs": 10000}
         if query_parameters:
             body["parameterMode"] = "NAMED"
             body["queryParameters"] = [self._query_parameter(parameter) for parameter in query_parameters]
@@ -124,7 +126,7 @@ class BigQueryRESTClient:
             project_id = job_reference.get("projectId", self.project_id)
             if not job_id:
                 raise BigQueryRESTError("BigQuery query response did not include a job ID.")
-            request_args = {"projectId": project_id, "jobId": job_id, "timeoutMs": 10000, "maxResults": 1000}
+            request_args = {"projectId": project_id, "jobId": job_id, "timeoutMs": 10000}
             location = job_reference.get("location") or response.get("location") or job_location
             if location:
                 request_args["location"] = location
@@ -149,11 +151,13 @@ class BigQueryRESTClient:
             page_token = response.get("pageToken")
             if not page_token:
                 return
+            job_id = job_reference.get("jobId")
+            if not job_id:
+                raise BigQueryRESTError("BigQuery query results included a page token but no job ID.")
             request_args = {
                 "projectId": job_reference.get("projectId", self.project_id),
-                "jobId": job_reference["jobId"],
+                "jobId": job_id,
                 "pageToken": page_token,
-                "maxResults": 1000,
             }
             location = job_reference.get("location") or job_location
             if location:
@@ -178,6 +182,8 @@ class BigQueryRESTClient:
     @staticmethod
     def _query_parameter(parameter):
         name, type_name, value = parameter
+        if value is None:
+            raise ValueError(f"BigQuery query parameter {name!r} cannot be None.")
         if isinstance(value, (datetime.date, datetime.datetime)):
             value = value.isoformat()
         elif isinstance(value, bool):
@@ -217,7 +223,7 @@ class BigQueryRESTClient:
     @staticmethod
     def _execute(request):
         try:
-            return request.execute()
+            return request.execute(num_retries=HTTP_REQUEST_RETRIES)
         except HttpError as error:
             message = error._get_reason()
             try:
@@ -226,3 +232,5 @@ class BigQueryRESTClient:
             except (AttributeError, UnicodeDecodeError, json.JSONDecodeError):
                 pass
             raise BigQueryRESTError(message, getattr(error.resp, "status", None)) from error
+        except (httplib2.HttpLib2Error, OSError) as error:
+            raise BigQueryRESTError(f"BigQuery request failed due to a transport error: {error}") from error
