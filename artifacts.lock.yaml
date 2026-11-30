@@ -1,0 +1,9 @@
+metadata:
+  version: "2.0"
+artifacts:
+  - download_url: https://github.com/xtensor-stack/xsimd/archive/14.2.0.tar.gz
+    checksum: sha256:21e841ab684b05331e81e7f782431753a029ef7b7d9d6d3ddab837e7782a40ee
+    filename: xsimd-14.2.0.tar.gz
+  - download_url: https://github.com/uriparser/uriparser/releases/download/uriparser-1.0.2/uriparser-1.0.2.tar.bz2
+    checksum: sha256:dd2e4843f43de6f5aedf430e530f1e2d159eba8ca4d64c2787af1c20f707a9e4
+    filename: uriparser-1.0.2.tar.bz2

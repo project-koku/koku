@@ -18,6 +18,7 @@ packages:
   - gcc
   - gcc-c++
   - gcc-gfortran
+  - gcc-toolset-12-gcc-c++
   - glibc-langpack-en
   - libffi-devel
   - libzstd-devel

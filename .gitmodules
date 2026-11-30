@@ -1,3 +1,7 @@
 [submodule "librdkafka"]
 	path = librdkafka
 	url = https://github.com/confluentinc/librdkafka.git
+[submodule "apache-arrow"]
+	path = apache-arrow
+	url = https://github.com/apache/arrow.git
+	shallow = true
