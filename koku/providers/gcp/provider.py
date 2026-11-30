@@ -15,10 +15,10 @@ from ..provider_interface import ProviderInterface
 from api.common import error_obj
 from api.models import Provider
 from api.provider.models import Sources
-from providers.gcp.bigquery_rest import BigQueryRESTClient
-from providers.gcp.bigquery_rest import BigQueryRESTError
 from masu.util.gcp.common import GCP_COLUMN_LIST
 from masu.util.gcp.common import RESOURCE_LEVEL_EXPORT_NAME
+from providers.gcp.bigquery_rest import BigQueryRESTClient
+from providers.gcp.bigquery_rest import BigQueryRESTError
 
 LOG = logging.getLogger(__name__)
 
