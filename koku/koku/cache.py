@@ -63,9 +63,13 @@ def get_cache_generation(schema_name, cache_key_prefix):
     # Seed from the clock rather than from zero. The counter does not expire,
     # but it can still be lost to an eviction or a flush, and a seed that only
     # grows keeps the new generation from colliding with entries that an older
-    # one cached and that have not expired yet. Milliseconds leave room for a
-    # thousand bumps a second before a re-seed could land on a used value.
-    generation = int(time.time() * 1000)
+    # one cached and that have not expired yet. What the seed has to outrun is
+    # the bumps: a counter seeded at T sits at T+N after N invalidations, and a
+    # re-seed only lands on a used value if those N bumps happened in fewer
+    # than N microseconds. A million invalidations a second for one tenant is
+    # far past anything the triggers can produce, and the value stays well
+    # inside the 64 bits Redis gives INCR.
+    generation = int(time.time() * 1_000_000)
     if cache.add(key, generation, timeout=None):
         return generation
     # Another process seeded the counter first, follow it.

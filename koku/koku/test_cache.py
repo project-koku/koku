@@ -468,10 +468,29 @@ class CacheGenerationTest(IamTestCase):
         lost = get_cache_generation(self.schema_name, SOURCES_CACHE_PREFIX)
         self.cache.clear()
 
-        with patch("koku.cache.time.time", return_value=lost / 1000 + 1):
+        with patch("koku.cache.time.time", return_value=lost / 1_000_000 + 1):
             reseeded = get_cache_generation(self.schema_name, SOURCES_CACHE_PREFIX)
 
         self.assertGreater(reseeded, lost)
+
+    def test_a_reseed_outruns_the_bumps_it_has_to_clear(self):
+        """The clock only has to grow faster than the counter does.
+
+        A microsecond seed buys a million bumps a second, so the generations a
+        burst of invalidations used are behind the re-seed well before the
+        counter could be lost and read again.
+        """
+        seeded = get_cache_generation(self.schema_name, SOURCES_CACHE_PREFIX)
+        for _ in range(1000):
+            bump_cache_generation(self.schema_name, SOURCES_CACHE_PREFIX)
+        used = get_cache_generation(self.schema_name, SOURCES_CACHE_PREFIX)
+        self.cache.clear()
+
+        # Two milliseconds of clock clear the thousand bumps above.
+        with patch("koku.cache.time.time", return_value=seeded / 1_000_000 + 0.002):
+            reseeded = get_cache_generation(self.schema_name, SOURCES_CACHE_PREFIX)
+
+        self.assertGreater(reseeded, used)
 
     def test_invalidate_sources_cache_bumps_the_sources_generation(self):
         """The sources helper must only move its own counter."""
