@@ -2,13 +2,9 @@
 import logging
 
 import google.auth
-from google.api_core.exceptions import Forbidden
 from google.auth.exceptions import RefreshError
-from google.cloud import bigquery
 from google.cloud import storage
-from google.cloud.exceptions import BadRequest
 from google.cloud.exceptions import GoogleCloudError
-from google.cloud.exceptions import NotFound
 from googleapiclient import discovery
 from googleapiclient.errors import HttpError
 from rest_framework import serializers
@@ -21,6 +17,8 @@ from api.models import Provider
 from api.provider.models import Sources
 from masu.util.gcp.common import GCP_COLUMN_LIST
 from masu.util.gcp.common import RESOURCE_LEVEL_EXPORT_NAME
+from providers.gcp.bigquery_rest import BigQueryRESTClient
+from providers.gcp.bigquery_rest import BigQueryRESTError
 
 LOG = logging.getLogger(__name__)
 
@@ -50,26 +48,22 @@ class GCPProvider(ProviderInterface):
         """Helper function to validate GCP table columns"""
         required_columns = set(self.columns)
         table_columns = set()
-        for col in table.schema:
+        for col in table.get("schema", {}).get("fields", []):
             # A few columns we json parse which means we need the col.name not the field.name
-            if col.field_type == "RECORD" and col.name not in ["credits", "labels", "system_labels"]:
-                for field in col.fields:
-                    table_columns.add(f"{col.name}.{field.name}")
+            if col.get("type") == "RECORD" and col.get("name") not in ["credits", "labels", "system_labels"]:
+                for field in col.get("fields", []):
+                    table_columns.add(f"{col['name']}.{field['name']}")
             else:
-                table_columns.add(col.name)
+                table_columns.add(col.get("name"))
         return required_columns - table_columns
 
     def get_table_id(self, data_set):
         """Get the billing table from a dataset in the format projectID.dataset"""
-        client = bigquery.Client()
-        full_table_id = None
+        client = BigQueryRESTClient()
         for table in client.list_tables(data_set):
-            if RESOURCE_LEVEL_EXPORT_NAME in table.full_table_id:
-                full_table_id = table.full_table_id.replace(":", ".")
-                break
-        if full_table_id:
-            _, _, table_id = full_table_id.split(".")
-            return table_id
+            table_id = table.get("tableReference", {}).get("tableId")
+            if table_id and RESOURCE_LEVEL_EXPORT_NAME in table_id:
+                return table_id
         return None
 
     def update_source_data_source(self, data_source):
@@ -96,40 +90,38 @@ class GCPProvider(ProviderInterface):
             if bigquery_table_id:
                 data_source["table_id"] = bigquery_table_id
                 self.update_source_data_source(data_source)
-                client = bigquery.Client(project=credentials.get("project_id"))
-                table = client.get_table(client.dataset(data_source.get("dataset")).table(bigquery_table_id))
+                client = BigQueryRESTClient(project_id=credentials.get("project_id"))
+                table = client.get_table(data_source.get("dataset"), bigquery_table_id)
                 missing_columns = self.missing_columns_check(table)
                 if missing_columns:
                     key = "dataset.table.columns"
                     message = f"table missing expected columns: {missing_columns}"
                     raise serializers.ValidationError(error_obj(key, message))
-                if table.time_partitioning.type_ != "DAY":
+                if table.get("timePartitioning", {}).get("type") != "DAY":
                     key = "dataset.table.partitions"
                     message = "table not correctly partitioned by day"
                     raise serializers.ValidationError(error_obj(key, message))
             else:
                 raise SkipStatusPush("Table ID not ready.")
-        except GoogleCloudError as err:
-            key = "dataset.table.query"
-            message = f"table query check failed: {err}"
-            raise serializers.ValidationError(error_obj(key, message))
-        except NotFound as e:
-            data_source.pop("table_id", None)
-            self.update_source_data_source(data_source)
-            key = "billing_source.dataset"
-            LOG.info(error_obj(key, e.message))
-            message = (
-                f"Unable to find dataset: {data_source.get('dataset')} in project: {credentials.get('project_id')}"
-            )
-            raise serializers.ValidationError(error_obj(key, message))
-        except Forbidden as err:
-            key = "authentication.project_id"
-            message = f"403 forbidden error. {err.message}"
-            raise serializers.ValidationError(error_obj(key, message))
-        except BadRequest as e:
-            LOG.warning(str(e))
-            key = "billing_source"
-            message = f"Invalid Dataset ID: {str(data_source.get('dataset'))}"
+        except BigQueryRESTError as err:
+            if err.status_code == 404:
+                data_source.pop("table_id", None)
+                self.update_source_data_source(data_source)
+                key = "billing_source.dataset"
+                LOG.info(error_obj(key, err.message))
+                message = (
+                    f"Unable to find dataset: {data_source.get('dataset')} in project: {credentials.get('project_id')}"
+                )
+            elif err.status_code == 403:
+                key = "authentication.project_id"
+                message = f"403 forbidden error. {err.message}"
+            elif err.status_code == 400:
+                LOG.warning(str(err))
+                key = "billing_source"
+                message = f"Invalid Dataset ID: {str(data_source.get('dataset'))}"
+            else:
+                key = "dataset.table.query"
+                message = f"table query check failed: {err}"
             raise serializers.ValidationError(error_obj(key, message))
         except ValueError:
             key = "billing_source.dataset"
