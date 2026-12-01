@@ -26,7 +26,6 @@ djangorestframework = ">=3.18.2"  # floor: COST-8483/8484/8487 DRF CVEs (fixed i
 djangorestframework-csv = ">=2.1"
 google-api-python-client = ">=1.12.4"
 google-auth = ">=1.22.1"
-google-cloud-bigquery = ">=2.2.0"
 google-cloud-storage = "*"
 gunicorn = "*"
 jinjasql2 = "*"
@@ -80,6 +79,7 @@ tox = ">=4.26.0"
 watchdog = ">=2.1.1"
 polyfactory = "*"
 koku-nise = "*"
+hypothesis = "==6.170.15"
 
 [saas]
 trino = "*"
