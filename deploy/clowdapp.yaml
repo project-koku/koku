@@ -26,6 +26,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: REDEPLOY_HASH
           value: ${REDEPLOY_HASH_ALL}_${REDEPLOY_HASH_KOKU_READS}
         - name: SCHEMA_SUFFIX
@@ -231,6 +233,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: REDEPLOY_HASH
           value: ${REDEPLOY_HASH_ALL}_${REDEPLOY_HASH_KOKU_WRITES}
         - name: SCHEMA_SUFFIX
@@ -492,6 +496,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: REDEPLOY_HASH
           value: ${REDEPLOY_HASH_ALL}_${REDEPLOY_HASH_LISTENER}
         - name: SCHEMA_SUFFIX
@@ -646,6 +652,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -848,6 +856,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: REDEPLOY_HASH
           value: ${REDEPLOY_HASH_ALL}_${REDEPLOY_HASH_SCHEDULER}
         - name: SCHEMA_SUFFIX
@@ -1008,6 +1018,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: REDEPLOY_HASH
           value: ${REDEPLOY_HASH_ALL}_${REDEPLOY_HASH_SOURCES_CLIENT}
         - name: SCHEMA_SUFFIX
@@ -1173,6 +1185,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: REDEPLOY_HASH
           value: ${REDEPLOY_HASH_ALL}_${REDEPLOY_HASH_SOURCES_LISTENER}
         - name: SCHEMA_SUFFIX
@@ -1335,6 +1349,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -1531,6 +1547,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -1732,6 +1750,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -1902,6 +1922,7 @@ objects:
             - key: gcp-credentials
               path: gcp-credentials.json
             secretName: koku-gcp
+      replicas: ${{WORKER_COST_MODEL_XL_REPLICAS}}
       webServices:
         private:
           enabled: false
@@ -1933,6 +1954,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -2103,6 +2126,7 @@ objects:
             - key: gcp-credentials
               path: gcp-credentials.json
             secretName: koku-gcp
+      replicas: ${{WORKER_COST_MODEL_PENALTY_REPLICAS}}
       webServices:
         private:
           enabled: false
@@ -2134,6 +2158,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -2339,6 +2365,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -2513,6 +2541,7 @@ objects:
             - key: gcp-credentials
               path: gcp-credentials.json
             secretName: koku-gcp
+      replicas: ${{WORKER_DOWNLOAD_XL_REPLICAS}}
       webServices:
         private:
           enabled: false
@@ -2544,6 +2573,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -2718,6 +2749,7 @@ objects:
             - key: gcp-credentials
               path: gcp-credentials.json
             secretName: koku-gcp
+      replicas: ${{WORKER_DOWNLOAD_PENALTY_REPLICAS}}
       webServices:
         private:
           enabled: false
@@ -2749,6 +2781,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -2962,6 +2996,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -3144,6 +3180,7 @@ objects:
             - key: gcp-credentials
               path: gcp-credentials.json
             secretName: koku-gcp
+      replicas: ${{WORKER_OCP_XL_REPLICAS}}
       webServices:
         private:
           enabled: false
@@ -3175,6 +3212,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -3357,6 +3396,7 @@ objects:
             - key: gcp-credentials
               path: gcp-credentials.json
             secretName: koku-gcp
+      replicas: ${{WORKER_OCP_PENALTY_REPLICAS}}
       webServices:
         private:
           enabled: false
@@ -3376,6 +3416,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -3574,6 +3616,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -3772,6 +3816,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -3970,6 +4016,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -4160,6 +4208,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -4350,6 +4400,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -4561,6 +4613,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -4777,6 +4831,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -4953,6 +5009,7 @@ objects:
             - key: gcp-credentials
               path: gcp-credentials.json
             secretName: koku-gcp
+      replicas: ${{WORKER_SUMMARY_XL_REPLICAS}}
       webServices:
         private:
           enabled: false
@@ -4993,6 +5050,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -5169,6 +5228,7 @@ objects:
             - key: gcp-credentials
               path: gcp-credentials.json
             secretName: koku-gcp
+      replicas: ${{WORKER_SUMMARY_PENALTY_REPLICAS}}
       webServices:
         private:
           enabled: false
@@ -5188,6 +5248,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -5380,6 +5442,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -5564,6 +5628,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
           value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
         - name: REDEPLOY_HASH
@@ -5745,6 +5811,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: AWS_ACCESS_KEY_ID
           valueFrom:
             secretKeyRef:
@@ -5796,6 +5864,8 @@ objects:
         env:
         - name: CLOWDER_ENABLED
           value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
         - name: AWS_ACCESS_KEY_ID
           valueFrom:
             secretKeyRef:
@@ -5963,6 +6033,9 @@ parameters:
 - name: CLOWDER_ENABLED
   required: true
   value: "True"
+- description: Enable TLS for Redis connections.
+  name: REDIS_SSL
+  value: "False"
 - description: toggles onprem data processing logic
   name: ONPREM
   value: "False"
@@ -6478,7 +6551,7 @@ parameters:
 - description: Image tag
   name: NGINX_IMAGE_TAG
   required: true
-  value: latest
+  value: 1-1794514344
 - description: Image
   name: NGINX_IMAGE
   required: true
@@ -6713,6 +6786,10 @@ parameters:
   name: WORKER_COST_MODEL_XL_TRIGGER_THRESHOLD
   required: true
   value: "13.5"
+- displayName: Replicas
+  name: WORKER_COST_MODEL_XL_REPLICAS
+  required: true
+  value: "1"
 - displayName: Trigger query
   name: WORKER_COST_MODEL_XL_TRIGGER_QUERY
   required: true
@@ -6756,6 +6833,10 @@ parameters:
   name: WORKER_COST_MODEL_PENALTY_TRIGGER_THRESHOLD
   required: true
   value: "13.5"
+- displayName: Replicas
+  name: WORKER_COST_MODEL_PENALTY_REPLICAS
+  required: true
+  value: "1"
 - displayName: Trigger query
   name: WORKER_COST_MODEL_PENALTY_TRIGGER_QUERY
   required: true
@@ -6842,6 +6923,10 @@ parameters:
   name: WORKER_DOWNLOAD_XL_TRIGGER_THRESHOLD
   required: true
   value: "19.5"
+- displayName: Replicas
+  name: WORKER_DOWNLOAD_XL_REPLICAS
+  required: true
+  value: "1"
 - displayName: Trigger query
   name: WORKER_DOWNLOAD_XL_TRIGGER_QUERY
   required: true
@@ -6885,6 +6970,10 @@ parameters:
   name: WORKER_DOWNLOAD_PENALTY_TRIGGER_THRESHOLD
   required: true
   value: "19.5"
+- displayName: Replicas
+  name: WORKER_DOWNLOAD_PENALTY_REPLICAS
+  required: true
+  value: "1"
 - displayName: Trigger query
   name: WORKER_DOWNLOAD_PENALTY_TRIGGER_QUERY
   required: true
@@ -6971,6 +7060,10 @@ parameters:
   name: WORKER_OCP_XL_TRIGGER_THRESHOLD
   required: true
   value: "13.5"
+- displayName: Replicas
+  name: WORKER_OCP_XL_REPLICAS
+  required: true
+  value: "1"
 - displayName: Trigger query
   name: WORKER_OCP_XL_TRIGGER_QUERY
   required: true
@@ -7014,6 +7107,10 @@ parameters:
   name: WORKER_OCP_PENALTY_TRIGGER_THRESHOLD
   required: true
   value: "13.5"
+- displayName: Replicas
+  name: WORKER_OCP_PENALTY_REPLICAS
+  required: true
+  value: "1"
 - displayName: Trigger query
   name: WORKER_OCP_PENALTY_TRIGGER_QUERY
   required: true
@@ -7296,6 +7393,10 @@ parameters:
   name: WORKER_SUMMARY_XL_TRIGGER_THRESHOLD
   required: true
   value: "13.5"
+- displayName: Replicas
+  name: WORKER_SUMMARY_XL_REPLICAS
+  required: true
+  value: "1"
 - displayName: Trigger query
   name: WORKER_SUMMARY_XL_TRIGGER_QUERY
   required: true
@@ -7356,6 +7457,10 @@ parameters:
   name: WORKER_SUMMARY_PENALTY_TRIGGER_THRESHOLD
   required: true
   value: "13.5"
+- displayName: Replicas
+  name: WORKER_SUMMARY_PENALTY_REPLICAS
+  required: true
+  value: "1"
 - displayName: Trigger query
   name: WORKER_SUMMARY_PENALTY_TRIGGER_QUERY
   required: true
