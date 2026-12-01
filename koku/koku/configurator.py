@@ -62,6 +62,16 @@ class Configurator:
         pass
 
     @staticmethod
+    def get_in_memory_db_username():
+        """Obtain in memory (redis) db username."""
+        return None
+
+    @staticmethod
+    def get_in_memory_db_password():
+        """Obtain in memory (redis) db password."""
+        return None
+
+    @staticmethod
     def get_kafka_broker_list():
         """Obtain kafka broker host address."""
         pass
@@ -421,6 +431,16 @@ class ClowderConfigurator(Configurator):
     def get_in_memory_db_port():
         """Obtain in memory (redis) db port."""
         return LoadedConfig.inMemoryDb.port
+
+    @staticmethod
+    def get_in_memory_db_username():
+        """Obtain in memory (redis) db username."""
+        return LoadedConfig.inMemoryDb.username
+
+    @staticmethod
+    def get_in_memory_db_password():
+        """Obtain in memory (redis) db password."""
+        return LoadedConfig.inMemoryDb.password
 
     @staticmethod
     def get_kafka_broker_list():
