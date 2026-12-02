@@ -41,3 +41,10 @@ class RedisCredentialConfigurationTest(SimpleTestCase):
             self.assertEqual(
                 koku_settings._get_redis_credential("REDIS_PASSWORD", "clowder-password"), "environment-password"
             )
+
+    def test_empty_redis_password_falls_back_to_clowder(self):
+        """An empty environment value must not suppress the Clowder Redis password."""
+        with patch.dict(os.environ, {"REDIS_PASSWORD": ""}):
+            self.assertEqual(
+                koku_settings._get_redis_credential("REDIS_PASSWORD", "clowder-password"), "clowder-password"
+            )

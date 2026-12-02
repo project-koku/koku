@@ -246,8 +246,8 @@ HOSTNAME = ENVIRONMENT.get_value("HOSTNAME", default="localhost")
 
 
 def _get_redis_credential(environment_variable: str, clowder_default: str | None) -> str | None:
-    """Prefer an explicit Redis credential environment variable over Clowder configuration."""
-    return ENVIRONMENT.get_value(environment_variable, default=clowder_default or "") or None
+    """Prefer a non-empty Redis credential environment variable over Clowder configuration."""
+    return ENVIRONMENT.get_value(environment_variable, default="") or clowder_default or None
 
 
 REDIS_HOST = CONFIGURATOR.get_in_memory_db_host()
