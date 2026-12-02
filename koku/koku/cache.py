@@ -129,6 +129,11 @@ def invalidate_sources_cache(schema_name, reason="source"):
         SOURCES_CACHE_INVALIDATION_COUNTER.labels(reason=reason).inc()
 
 
+def sources_cache_triggers_enabled(schema_name):
+    """Whether the flagged sources cache triggers run for a tenant."""
+    return is_feature_flag_enabled_by_schema(schema_name, SOURCES_CACHE_TRIGGERS_FLAG, dev_fallback=True)
+
+
 def refresh_sources_cache_on_commit(schema_name, reason):
     """Drop the cached GET /sources/ responses of a tenant once its transaction commits.
 
@@ -136,14 +141,28 @@ def refresh_sources_cache_on_commit(schema_name, reason):
     transaction that writes them, where a bump would be both premature and
     wrong: a concurrent read could cache the pre-commit state under the new
     generation, and a rollback would leave a bump without a change.
+
+    One logical change can reach this through many rows -- a cost model
+    attached to every source it maps, a delete cascading over manifests -- and
+    every one of them would drop the same responses and count as its own
+    invalidation. Only the first registration of a (schema, reason) pair
+    survives the transaction, so the metric counts changes rather than rows.
+    Django empties `run_on_commit` on a commit and on a rollback alike, which
+    is what keeps the pairs from leaking into the next transaction.
     """
     if not schema_name:
         return
 
+    key = (schema_name, reason)
+    for callback in connection.run_on_commit:
+        if getattr(callback[1], "sources_cache_refresh", None) == key:
+            return
+
     def refresh():
-        if is_feature_flag_enabled_by_schema(schema_name, SOURCES_CACHE_TRIGGERS_FLAG, dev_fallback=True):
+        if sources_cache_triggers_enabled(schema_name):
             invalidate_sources_cache(schema_name, reason=reason)
 
+    refresh.sources_cache_refresh = key
     transaction.on_commit(refresh)
 
 
