@@ -171,6 +171,9 @@ class ReportManifestDBAccessor:
             provider_type   (String) the provider type to delete associated manifests
             expired_date (datetime.datetime) delete manifests with billing_period_start
                 on or before this date (inclusive).
+
+        Returns:
+            (int) the number of manifests deleted.
         """
         manifests_to_delete = CostUsageReportManifest.objects.filter(
             provider__type=provider_type, billing_period_start_datetime__lte=expired_date
@@ -183,6 +186,7 @@ class ReportManifestDBAccessor:
             provider_type,
             expired_date,
         )
+        return count
 
     def purge_expired_report_manifest_provider_uuid(self, provider_uuid, expired_date):
         """
@@ -195,6 +199,9 @@ class ReportManifestDBAccessor:
             provider_uuid (uuid) The provider uuid to use to delete associated manifests
             expired_date (datetime.datetime) delete manifests with billing_period_start
                 on or before this date (inclusive).
+
+        Returns:
+            (int) the number of manifests deleted.
         """
         manifests_to_delete = CostUsageReportManifest.objects.filter(
             provider_id=provider_uuid, billing_period_start_datetime__lte=expired_date
@@ -207,6 +214,7 @@ class ReportManifestDBAccessor:
             provider_uuid,
             expired_date,
         )
+        return count
 
     def get_s3_csv_cleared(self, manifest: CostUsageReportManifest) -> bool:
         """Return whether we have cleared CSV files from S3 for this manifest."""
