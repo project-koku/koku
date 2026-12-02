@@ -171,7 +171,7 @@ if DEVELOPMENT:
 UNLEASH_HOST = CONFIGURATOR.get_feature_flag_host()
 UNLEASH_PORT = CONFIGURATOR.get_feature_flag_port()
 UNLEASH_PREFIX = "https" if str(UNLEASH_PORT) == "443" else "http"
-UNLEASH_URL = f"{UNLEASH_PREFIX}://{UNLEASH_HOST}:{UNLEASH_PORT}/api"
+UNLEASH_URL = f"{UNLEASH_PREFIX}://{UNLEASH_HOST}:{UNLEASH_PORT}/api" if UNLEASH_HOST else None
 UNLEASH_TOKEN = CONFIGURATOR.get_feature_flag_token()
 UNLEASH_CACHE_DIR = ENVIRONMENT.get_value("UNLEASH_CACHE_DIR", default=os.path.join(BASE_DIR, "..", ".unleash"))
 

@@ -410,17 +410,17 @@ class ClowderConfigurator(Configurator):
     @staticmethod
     def get_feature_flag_host():
         """Obtain feature flag (Unleash) host."""
-        return LoadedConfig.featureFlags.hostname
+        return getattr(LoadedConfig.featureFlags, "hostname", None)
 
     @staticmethod
     def get_feature_flag_port():
         """Obtain feature flag (Unleash) port."""
-        return LoadedConfig.featureFlags.port
+        return getattr(LoadedConfig.featureFlags, "port", None)
 
     @staticmethod
     def get_feature_flag_token():
         """Obtain feature flag (Unleash) token."""
-        return LoadedConfig.featureFlags.clientAccessToken
+        return getattr(LoadedConfig.featureFlags, "clientAccessToken", None)
 
     @staticmethod
     def get_in_memory_db_host():
