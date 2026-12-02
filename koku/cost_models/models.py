@@ -7,10 +7,16 @@ from uuid import uuid4
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db import connection
 from django.db import models
 from django.db.models import JSONField
+from django.db.models.signals import post_delete
+from django.db.models.signals import post_save
+from django.db.models.signals import pre_save
+from django.dispatch import receiver
 
 from api.provider.models import Provider
+from koku.cache import refresh_sources_cache_on_commit
 from koku.settings import KOKU_DEFAULT_CURRENCY
 
 DISTRIBUTION_CHOICES = (("memory", "memory"), ("cpu", "cpu"))
@@ -108,6 +114,33 @@ class CostModelMap(models.Model):
         ordering = ["-id"]
         unique_together = ("provider_uuid", "cost_model")
         db_table = "cost_model_map"
+
+
+@receiver(post_save, sender=CostModelMap)
+@receiver(post_delete, sender=CostModelMap)
+def cost_model_map_refresh_sources_cache(sender, instance, raw=False, **kwargs):
+    """Attaching or detaching a cost model changes a source's `cost_models`."""
+    if raw:
+        return
+    refresh_sources_cache_on_commit(connection.schema_name, reason="cost-model-map")
+
+
+@receiver(pre_save, sender=CostModel)
+def cost_model_detect_rename(sender, instance, update_fields=None, raw=False, **kwargs):
+    """Remember a rename, which the sources list shows for every mapped source."""
+    if raw or instance._state.adding or (update_fields is not None and "name" not in update_fields):
+        instance._sources_cache_rename = False
+        return
+    old_name = sender.objects.filter(pk=instance.pk).values_list("name", flat=True).first()
+    instance._sources_cache_rename = old_name is not None and old_name != instance.name
+
+
+@receiver(post_save, sender=CostModel)
+def cost_model_post_save_refresh_sources_cache(sender, instance, raw=False, **kwargs):
+    """Only a rename reaches the sources list; rates and markup do not."""
+    if raw or not getattr(instance, "_sources_cache_rename", False):
+        return
+    refresh_sources_cache_on_commit(connection.schema_name, reason="cost-model-rename")
 
 
 class PriceList(models.Model):

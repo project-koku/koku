@@ -10,6 +10,8 @@ from django.conf import settings
 from django.db import connection
 from django.db import models
 from django.db import transaction
+from django.db.models.signals import post_delete
+from django.db.models.signals import post_save
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -18,6 +20,7 @@ from api.common import log_json
 from api.provider.models import Provider
 from api.utils import to_date
 from koku import celery_app
+from koku.cache import refresh_sources_cache_on_commit
 from reporting_common.states import CombinedChoices
 from reporting_common.states import ReportStep
 from reporting_common.states import Status
@@ -65,6 +68,51 @@ class CostUsageReportManifest(models.Model):
     report_tracker = models.JSONField(default=dict, null=True)
     # s3_parquet_cleared_tracker is additional parquet context for OCP daily operator payloads
     s3_parquet_cleared_tracker = models.JSONField(default=dict, null=True)
+
+
+# Manifest fields that `bulk_source_details` turns into GET /sources/ output:
+# `state` becomes the per step status, `completed_datetime` and
+# `billing_period_start_datetime` the data flags, `creation_datetime` the last
+# payload timestamp and picks the latest manifest, and the operator fields the
+# additional context of an OCP source. Processing housekeeping (file counts,
+# trackers, cleared flags) changes none of them.
+SOURCE_VISIBLE_MANIFEST_FIELDS = frozenset(
+    {
+        "state",
+        "completed_datetime",
+        "creation_datetime",
+        "billing_period_start_datetime",
+        "operator_version",
+        "operator_airgapped",
+        "operator_certified",
+    }
+)
+
+
+def _manifest_schema_name(manifest):
+    """Return the schema of the manifest's customer in a single query."""
+    return Provider.objects.filter(pk=manifest.provider_id).values_list("customer__schema_name", flat=True).first()
+
+
+@receiver(post_save, sender=CostUsageReportManifest)
+def manifest_post_save_refresh_sources_cache(sender, instance, update_fields=None, raw=False, **kwargs):
+    """Refresh the sources list when ingestion changes what it shows.
+
+    A save without `update_fields` rewrites every column, so it counts as a
+    visible change rather than paying a query to find out otherwise. Those
+    saves are rare: the pipeline updates the manifest field by field.
+    """
+    if raw:
+        return
+    if update_fields is not None and not SOURCE_VISIBLE_MANIFEST_FIELDS.intersection(update_fields):
+        return
+    refresh_sources_cache_on_commit(_manifest_schema_name(instance), reason="manifest")
+
+
+@receiver(post_delete, sender=CostUsageReportManifest)
+def manifest_post_delete_refresh_sources_cache(sender, instance, **kwargs):
+    """A removed manifest can change which one is the latest for a source."""
+    refresh_sources_cache_on_commit(_manifest_schema_name(instance), reason="manifest-delete")
 
 
 class CostUsageReportStatus(models.Model):
