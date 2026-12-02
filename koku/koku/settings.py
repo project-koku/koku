@@ -171,7 +171,7 @@ if DEVELOPMENT:
 UNLEASH_HOST = CONFIGURATOR.get_feature_flag_host()
 UNLEASH_PORT = CONFIGURATOR.get_feature_flag_port()
 UNLEASH_PREFIX = "https" if str(UNLEASH_PORT) == "443" else "http"
-UNLEASH_URL = f"{UNLEASH_PREFIX}://{UNLEASH_HOST}:{UNLEASH_PORT}/api"
+UNLEASH_URL = f"{UNLEASH_PREFIX}://{UNLEASH_HOST}:{UNLEASH_PORT}/api" if UNLEASH_HOST else None
 UNLEASH_TOKEN = CONFIGURATOR.get_feature_flag_token()
 UNLEASH_CACHE_DIR = ENVIRONMENT.get_value("UNLEASH_CACHE_DIR", default=os.path.join(BASE_DIR, "..", ".unleash"))
 
@@ -244,11 +244,17 @@ INGRESS_REPORTS_POST_THROTTLE_RATE = ENVIRONMENT.get_value("INGRESS_REPORTS_POST
 
 HOSTNAME = ENVIRONMENT.get_value("HOSTNAME", default="localhost")
 
+
+def _get_redis_credential(environment_variable: str, clowder_default: str | None) -> str | None:
+    """Prefer a non-empty Redis credential environment variable over Clowder configuration."""
+    return ENVIRONMENT.get_value(environment_variable, default="") or clowder_default or None
+
+
 REDIS_HOST = CONFIGURATOR.get_in_memory_db_host()
 REDIS_PORT = CONFIGURATOR.get_in_memory_db_port()
 REDIS_DB = 1
-REDIS_USERNAME = ENVIRONMENT.get_value("REDIS_USERNAME", default="") or None
-REDIS_PASSWORD = ENVIRONMENT.get_value("REDIS_PASSWORD", default="") or None
+REDIS_USERNAME = _get_redis_credential("REDIS_USERNAME", CONFIGURATOR.get_in_memory_db_username())
+REDIS_PASSWORD = _get_redis_credential("REDIS_PASSWORD", CONFIGURATOR.get_in_memory_db_password())
 REDIS_SSL = ENVIRONMENT.bool("REDIS_SSL", default=False)
 REDIS_SSL_CA_CERTS = ENVIRONMENT.get_value("REDIS_SSL_CA_CERTS", default="")
 
