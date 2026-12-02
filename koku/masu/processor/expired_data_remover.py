@@ -12,6 +12,7 @@ from django.conf import settings
 from api.common import log_json
 from api.models import Provider
 from api.utils import DateHelper
+from koku.cache import refresh_sources_cache_on_commit
 from masu.config import Config
 from masu.database.report_manifest_db_accessor import ReportManifestDBAccessor
 from masu.processor.aws.aws_report_db_cleaner import AWSReportDBCleaner
@@ -113,6 +114,10 @@ class ExpiredDataRemover:
 
         Also remove expired CostUsageReportManifests, regardless of Provider type.
 
+        Those manifests go through a compiled DELETE, which emits no
+        `post_delete`, so the sources cache is refreshed here rather than by
+        the manifest trigger, and only on the runs that deleted something.
+
         Args:
             None
 
@@ -127,7 +132,11 @@ class ExpiredDataRemover:
                 # Remove expired CostUsageReportManifests
                 expiration_date = self._calculate_expiration_date()
                 if not simulate:
-                    manifest_accessor.purge_expired_report_manifest_provider_uuid(provider_uuid, expiration_date)
+                    purged = manifest_accessor.purge_expired_report_manifest_provider_uuid(
+                        provider_uuid, expiration_date
+                    )
+                    if purged:
+                        refresh_sources_cache_on_commit(self._schema, reason="manifest-purge")
                 LOG.info(
                     log_json(
                         msg="Removed CostUsageReportManifest",
@@ -141,7 +150,9 @@ class ExpiredDataRemover:
             removed_data = self._cleaner.purge_expired_report_data(expired_date=expiration_date, simulate=simulate)
             with ReportManifestDBAccessor() as manifest_accessor:
                 if not simulate:
-                    manifest_accessor.purge_expired_report_manifest(self._provider, expiration_date)
+                    purged = manifest_accessor.purge_expired_report_manifest(self._provider, expiration_date)
+                    if purged:
+                        refresh_sources_cache_on_commit(self._schema, reason="manifest-purge")
                 LOG.info(
                     log_json(
                         msg="Removed CostUsageReportManifest", provider=self._provider, expiration_date=expiration_date

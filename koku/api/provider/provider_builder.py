@@ -133,7 +133,7 @@ class ProviderBuilder:
             if serializer.is_valid(raise_exception=True):
                 instance = serializer.save()
         finally:
-            invalidate_sources_cache(customer.schema_name)
+            invalidate_sources_cache(customer.schema_name, reason="provider-api")
             connection.set_schema_to_public()
         return instance
 
@@ -156,7 +156,7 @@ class ProviderBuilder:
         serializer.is_valid(raise_exception=True)
         serializer.save()
         connection.set_schema_to_public()
-        invalidate_sources_cache(customer.schema_name)
+        invalidate_sources_cache(customer.schema_name, reason="provider-api")
         return instance
 
     def destroy_provider(self, provider_uuid, retry_count=None):
@@ -176,5 +176,5 @@ class ProviderBuilder:
             except ProviderManagerAuthorizationError as err:
                 LOG.warning(str(err), exc_info=err)
 
-        invalidate_sources_cache(customer.schema_name)
+        invalidate_sources_cache(customer.schema_name, reason="provider-api")
         connection.set_schema_to_public()

@@ -79,7 +79,7 @@ class DestroySourceMixin(mixins.DestroyModelMixin):
                 if settings.ONPREM:
                     publish_application_destroy_event(source)
                 result = super().destroy(request, *args, **kwargs)
-                invalidate_sources_cache(schema_name)
+                invalidate_sources_cache(schema_name, reason="source-api")
                 return result
         LOG.error("Failed to remove Source")
         return Response("Failed to remove Source", status=500)
@@ -264,7 +264,7 @@ class SourcesViewSet(*MIXIN_LIST):
         schema_name = request.user.customer.schema_name
         try:
             response = super().create(request, *args, **kwargs)
-            invalidate_sources_cache(schema_name)
+            invalidate_sources_cache(schema_name, reason="source-api")
             return response
         except (SourcesStorageError, ParseError) as error:
             raise SourcesException(str(error))
@@ -277,7 +277,7 @@ class SourcesViewSet(*MIXIN_LIST):
         schema_name = request.user.customer.schema_name
         try:
             result = super().update(request, *args, **kwargs)
-            invalidate_sources_cache(schema_name)
+            invalidate_sources_cache(schema_name, reason="source-api")
             return result
         except (SourcesStorageError, ParseError) as error:
             raise SourcesException(str(error))
