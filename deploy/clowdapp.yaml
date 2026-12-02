@@ -6551,7 +6551,7 @@ parameters:
 - description: Image tag
   name: NGINX_IMAGE_TAG
   required: true
-  value: 1-1794514344
+  value: 1-1796170163
 - description: Image
   name: NGINX_IMAGE
   required: true
