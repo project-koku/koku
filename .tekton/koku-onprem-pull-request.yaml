@@ -7,7 +7,9 @@ metadata:
     build.appstudio.redhat.com/pull_request_number: '{{ pull_request_number }}'
     build.appstudio.redhat.com/target_branch: '{{ target_branch }}'
     pipelinesascode.tekton.dev/max-keep-runs: "3"
-    pipelinesascode.tekton.dev/on-cel-expression: event == "pull_request" && target_branch == "main"
+    pipelinesascode.tekton.dev/on-event: "[pull_request]"
+    pipelinesascode.tekton.dev/on-target-branch: "[main]"
+    pipelinesascode.tekton.dev/on-label: "[require-on-prem-pr-check]"
     pipelinesascode.tekton.dev/pipeline: "https://raw.githubusercontent.com/project-koku/koku-ci/main/pipelines/pipeline-build.yaml"
   creationTimestamp: null
 
@@ -41,6 +43,15 @@ spec:
 
     - name: path-context
       value: .
+
+    - name: prefetch-input
+      value: >-
+        [{"type":"pip","path":".","requirements_files":["requirements-onprem.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{"packages":"maturin","os":"linux","arch":"x86_64,aarch64","py_version":312,"py_impl":"cp"}}]
+
+    - name: build-platforms
+      value:
+        - linux/x86_64
+        - linux/arm64
 
     - name: build-args
       value:

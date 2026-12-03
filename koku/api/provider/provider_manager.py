@@ -29,12 +29,13 @@ from api.provider.models import ProviderBillingSource
 from api.provider.models import Sources
 from api.utils import DateHelper
 from cost_models.models import CostModelMap
-from koku.cache import invalidate_cache_for_tenant_and_cache_key
-from koku.cache import SOURCES_CACHE_PREFIX
+from koku.cache import invalidate_sources_cache
+from koku.cache import sources_cache_triggers_enabled
 from koku.database import execute_delete_sql
 from masu.util.ocp.operator_versions import LATEST_OPERATOR_VERSION
 from reporting.provider.aws.models import AWSCostEntryBill
 from reporting.provider.azure.models import AzureCostEntryBill
+from reporting.provider.gcp.models import GCPCostEntryBill
 from reporting.provider.ocp.models import OCPUsageReportPeriod
 from reporting_common.models import CostUsageReportManifest
 from reporting_common.models import CostUsageReportStatus
@@ -43,6 +44,20 @@ from reporting_common.states import ManifestStep
 
 DATE_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 LOG = logging.getLogger(__name__)
+# Provider fields that `bulk_source_details` turns into GET /sources/ output. A
+# save that touches none of them cannot change the list, so it does not have to
+# drop the tenant's cached responses.
+SOURCE_VISIBLE_PROVIDER_FIELDS = frozenset(
+    {
+        "active",
+        "paused",
+        "polling_timestamp",
+        "created_timestamp",
+        "additional_context",
+        "infrastructure",
+        "type",
+    }
+)
 
 
 class ProviderManagerError(Exception):
@@ -412,25 +427,31 @@ class ProviderManager:
         return self.model.customer == current_user.customer
 
     def _get_tenant_provider_stats(self, provider, tenant, period_start):
-        """Return provider statistics for schema."""
-        stats = {}
-        query = None
+        """Return per-month summary and cost-model timestamps for a provider."""
+        stats = {
+            "summary_data_creation_datetime": None,
+            "summary_data_updated_datetime": None,
+            "derived_cost_datetime": None,
+        }
+        period_models = {
+            Provider.PROVIDER_OCP: (OCPUsageReportPeriod, "report_period_start"),
+            Provider.PROVIDER_AWS: (AWSCostEntryBill, "billing_period_start"),
+            Provider.PROVIDER_AWS_LOCAL: (AWSCostEntryBill, "billing_period_start"),
+            Provider.PROVIDER_AZURE: (AzureCostEntryBill, "billing_period_start"),
+            Provider.PROVIDER_AZURE_LOCAL: (AzureCostEntryBill, "billing_period_start"),
+            Provider.PROVIDER_GCP: (GCPCostEntryBill, "billing_period_start"),
+            Provider.PROVIDER_GCP_LOCAL: (GCPCostEntryBill, "billing_period_start"),
+        }
+        model_info = period_models.get(provider.type)
+        if not model_info:
+            return stats
+        model, date_field = model_info
         with tenant_context(tenant):
-            if provider.type == Provider.PROVIDER_OCP:
-                query = OCPUsageReportPeriod.objects.filter(
-                    provider=provider, report_period_start=period_start
-                ).first()
-            elif provider.type == Provider.PROVIDER_AWS or provider.type == Provider.PROVIDER_AWS_LOCAL:
-                query = AWSCostEntryBill.objects.filter(provider=provider, billing_period_start=period_start).first()
-            elif provider.type == Provider.PROVIDER_AZURE or provider.type == Provider.PROVIDER_AZURE_LOCAL:
-                query = AzureCostEntryBill.objects.filter(provider=provider, billing_period_start=period_start).first()
-        if query and query.summary_data_creation_datetime:
-            stats["summary_data_creation_datetime"] = query.summary_data_creation_datetime.strftime(DATE_TIME_FORMAT)
-        if query and query.summary_data_updated_datetime:
-            stats["summary_data_updated_datetime"] = query.summary_data_updated_datetime.strftime(DATE_TIME_FORMAT)
-        if query and query.derived_cost_datetime:
-            stats["derived_cost_datetime"] = query.derived_cost_datetime.strftime(DATE_TIME_FORMAT)
-
+            query = model.objects.filter(provider_id=provider.uuid, **{date_field: period_start}).first()
+        if query:
+            stats["summary_data_creation_datetime"] = _format_timestamp(query.summary_data_creation_datetime)
+            stats["summary_data_updated_datetime"] = _format_timestamp(query.summary_data_updated_datetime)
+            stats["derived_cost_datetime"] = _format_timestamp(query.derived_cost_datetime)
         return stats
 
     def provider_statistics(self, tenant=None):
@@ -450,8 +471,7 @@ class ProviderManager:
         provider_stats = {"data_updated_date": data_updated_date, "ocp_on_cloud_data_updated_date": None}
         for month in sorted(months, reverse=True):
             stats_key = str(month.date())
-            provider_stats[stats_key] = {}
-            provider_stats[stats_key]["manifests"] = []
+            provider_stats[stats_key] = self._get_tenant_provider_stats(self.model, tenant, month)
             month_stats = []
             stats_query = CostUsageReportManifest.objects.filter(
                 provider=self.model, billing_period_start_datetime=month
@@ -567,8 +587,20 @@ class ProviderManager:
 def provider_post_save_refresh_cache(*args, **kwargs):
     """Invalidate sources view cache after provider save."""
     provider: Provider = kwargs["instance"]
-    if customer := provider.customer:
-        invalidate_cache_for_tenant_and_cache_key(customer.schema_name, SOURCES_CACHE_PREFIX)
+    if not (customer := provider.customer):
+        return
+    schema_name = customer.schema_name
+    update_fields = kwargs.get("update_fields")
+    if (
+        update_fields is not None
+        and not SOURCE_VISIBLE_PROVIDER_FIELDS.intersection(update_fields)
+        and sources_cache_triggers_enabled(schema_name)
+    ):
+        # Skipping the saves that change nothing the list shows belongs to the
+        # flagged behaviour. With the flag off this signal keeps invalidating
+        # on every save, the way it did before the triggers.
+        return
+    invalidate_sources_cache(schema_name, reason="provider-save")
 
 
 @receiver(post_delete, sender=Provider)

@@ -171,7 +171,7 @@ if DEVELOPMENT:
 UNLEASH_HOST = CONFIGURATOR.get_feature_flag_host()
 UNLEASH_PORT = CONFIGURATOR.get_feature_flag_port()
 UNLEASH_PREFIX = "https" if str(UNLEASH_PORT) == "443" else "http"
-UNLEASH_URL = f"{UNLEASH_PREFIX}://{UNLEASH_HOST}:{UNLEASH_PORT}/api"
+UNLEASH_URL = f"{UNLEASH_PREFIX}://{UNLEASH_HOST}:{UNLEASH_PORT}/api" if UNLEASH_HOST else None
 UNLEASH_TOKEN = CONFIGURATOR.get_feature_flag_token()
 UNLEASH_CACHE_DIR = ENVIRONMENT.get_value("UNLEASH_CACHE_DIR", default=os.path.join(BASE_DIR, "..", ".unleash"))
 
@@ -244,11 +244,17 @@ INGRESS_REPORTS_POST_THROTTLE_RATE = ENVIRONMENT.get_value("INGRESS_REPORTS_POST
 
 HOSTNAME = ENVIRONMENT.get_value("HOSTNAME", default="localhost")
 
+
+def _get_redis_credential(environment_variable: str, clowder_default: str | None) -> str | None:
+    """Prefer a non-empty Redis credential environment variable over Clowder configuration."""
+    return ENVIRONMENT.get_value(environment_variable, default="") or clowder_default or None
+
+
 REDIS_HOST = CONFIGURATOR.get_in_memory_db_host()
 REDIS_PORT = CONFIGURATOR.get_in_memory_db_port()
 REDIS_DB = 1
-REDIS_USERNAME = ENVIRONMENT.get_value("REDIS_USERNAME", default="") or None
-REDIS_PASSWORD = ENVIRONMENT.get_value("REDIS_PASSWORD", default="") or None
+REDIS_USERNAME = _get_redis_credential("REDIS_USERNAME", CONFIGURATOR.get_in_memory_db_username())
+REDIS_PASSWORD = _get_redis_credential("REDIS_PASSWORD", CONFIGURATOR.get_in_memory_db_password())
 REDIS_SSL = ENVIRONMENT.bool("REDIS_SSL", default=False)
 REDIS_SSL_CA_CERTS = ENVIRONMENT.get_value("REDIS_SSL_CA_CERTS", default="")
 
@@ -279,6 +285,7 @@ KEEPDB = ENVIRONMENT.bool("KEEPDB", default=True)
 class CacheEnum(StrEnum):
     default = "default"
     api = "api"
+    generation = "generation"
     rbac = "rbac"
     worker = "worker"
 
@@ -300,6 +307,14 @@ if "test" in sys.argv:
             "KEY_PREFIX": "api",
             "KEY_FUNCTION": "django_tenants.cache.make_key",
             "REVERSE_KEY_FUNCTION": "django_tenants.cache.reverse_key",
+        },
+        CacheEnum.generation: {
+            # Kept alive in tests so that a test giving `api` a real backend
+            # gets the cache keys production builds.
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "cache-generation",
+            "KEY_PREFIX": "generation",
+            "TIMEOUT": None,
         },
         CacheEnum.rbac: {
             "BACKEND": "django.core.cache.backends.dummy.DummyCache",
@@ -338,6 +353,22 @@ else:
                 "CLIENT_CLASS": "django_redis.client.DefaultClient",
                 "IGNORE_EXCEPTIONS": True,
                 "MAX_ENTRIES": 1_000,
+                "CONNECTION_POOL_KWARGS": REDIS_CONNECTION_POOL_KWARGS,
+            },
+        },
+        CacheEnum.generation: {
+            # Counters that scope the keys of the cached views, see koku.cache.
+            # They carry the schema name in the key instead of taking it from
+            # the connection, because workers bump them from the public schema
+            # while the API reads them from the tenant schema. Hence no
+            # KEY_FUNCTION here.
+            "BACKEND": "django_redis.cache.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "generation",
+            "TIMEOUT": None,  # a counter has to outlive the responses it scopes
+            "OPTIONS": {
+                "CLIENT_CLASS": "django_redis.client.DefaultClient",
+                "IGNORE_EXCEPTIONS": True,
                 "CONNECTION_POOL_KWARGS": REDIS_CONNECTION_POOL_KWARGS,
             },
         },
