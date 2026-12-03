@@ -32,7 +32,6 @@ jinjasql2 = "*"
 numpy = {version = "*", markers = "platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'x86_64'"}
 prometheus-client = ">=0.7"
 psutil = ">=5.6"
-pyarrow = ">=0.17.1"
 python-dateutil = ">=2.8"
 querystring-parser = ">=1.2"
 redis = ">=5.0.1"
@@ -82,6 +81,7 @@ koku-nise = "*"
 hypothesis = "==6.170.15"
 
 [saas]
+pyarrow = ">=0.17.1"
 trino = "*"
 unleashclient = "*"
 

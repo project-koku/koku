@@ -22,6 +22,7 @@ import pandas as pd
 from botocore.exceptions import ClientError
 from botocore.exceptions import EndpointConnectionError
 from dateutil.relativedelta import relativedelta
+from django.conf import settings
 from pydantic import AfterValidator
 from pydantic import BaseModel
 from pydantic import BeforeValidator
@@ -89,6 +90,11 @@ class OCPReportTypes(Enum):
     GPU_USAGE = 6
 
 
+def get_string_dtype() -> pd.StringDtype:
+    """Use Python-backed strings on-prem and Arrow-backed strings in SaaS."""
+    return pd.StringDtype(storage="python" if settings.ONPREM else "pyarrow")
+
+
 STORAGE_COLUMNS = {
     "report_period_start",
     "report_period_end",
@@ -108,9 +114,9 @@ STORAGE_COLUMNS = {
 }
 
 STORAGE_NEWV_COLUMNS_AND_TYPES = {
-    "node": pd.StringDtype(storage="pyarrow"),
-    "csi_driver": pd.StringDtype(storage="pyarrow"),
-    "csi_volume_handle": pd.StringDtype(storage="pyarrow"),
+    "node": get_string_dtype(),
+    "csi_driver": get_string_dtype(),
+    "csi_volume_handle": get_string_dtype(),
 }
 
 STORAGE_GROUP_BY = [
@@ -158,7 +164,7 @@ CPU_MEM_USAGE_COLUMNS = {
 }
 
 CPU_MEM_USAGE_NEWV_COLUMNS_AND_TYPES = {
-    "node_role": pd.StringDtype(storage="pyarrow"),
+    "node_role": get_string_dtype(),
 }
 
 POD_GROUP_BY = ["namespace", "node", "pod", "pod_labels"]
@@ -295,9 +301,9 @@ GPU_USAGE_COLUMNS = {
 # Note: mig_slice_count, mig_memory_capacity_mib, and parent_gpu_max_slices are derived
 # in post-processor from mig_profile and gpu_model_name, not from the operator
 GPU_USAGE_NEWV_COLUMNS_AND_TYPES = {
-    "mig_instance_id": pd.StringDtype(storage="pyarrow"),
-    "mig_profile": pd.StringDtype(storage="pyarrow"),
-    "mig_strategy": pd.StringDtype(storage="pyarrow"),  # "single" or "mixed" or Null
+    "mig_instance_id": get_string_dtype(),
+    "mig_profile": get_string_dtype(),
+    "mig_strategy": get_string_dtype(),  # "single" or "mixed" or Null
     # These are derived in post-processor, not from operator:
     "mig_slice_count": pd.Int64Dtype(),
     "mig_memory_capacity_mib": pd.Int64Dtype(),
