@@ -38,9 +38,15 @@ spec:
     - name: path-context
       value: .
 
+    - name: hermetic
+      value: "true"
+
+    - name: build-source-image
+      value: "true"
+
     - name: prefetch-input
       value: >-
-        [{"type":"pip","path":".","requirements_files":["requirements-onprem.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{"packages":"maturin","os":"linux","arch":"x86_64,aarch64","py_version":312,"py_impl":"cp"}}]
+        [{"type":"pip","path":".","requirements_files":["requirements-onprem.txt"],"requirements_build_files":["requirements-build.txt","requirements-build-1.txt","requirements-build-2.txt","requirements-build-tools.txt"]},{"type":"rpm","path":"."}]
 
     - name: build-platforms
       value:
