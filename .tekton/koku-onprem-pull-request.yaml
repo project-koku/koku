@@ -46,7 +46,12 @@ spec:
 
     - name: prefetch-input
       value: >-
-        [{"type":"pip","path":".","requirements_files":["requirements-onprem.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{"packages":"maturin","os":"linux","arch":"x86_64","py_version":312,"py_impl":"cp"}}]
+        [{"type":"pip","path":".","requirements_files":["requirements-onprem.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{"packages":"maturin","os":"linux","arch":"x86_64,aarch64","py_version":312,"py_impl":"cp"}}]
+
+    - name: build-platforms
+      value:
+        - linux/x86_64
+        - linux/arm64
 
     - name: build-args
       value:
