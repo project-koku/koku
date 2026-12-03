@@ -730,7 +730,9 @@ class TestParquetReportProcessor(MasuTestCase):
         re-enters delete (cleared tracker not set) and previously treated the
         sibling as an equal-hours duplicate day.
         """
-        mock_s3_getter.return_value = [f"pod_usage.2023-01-01.{self.ocp_manifest_id}.0.parquet"]
+        sibling_key = f"pod_usage.2023-01-01.{self.ocp_manifest_id}.0.parquet"
+        # Fresh list per call — a shared return_value list would be extended in-place.
+        mock_s3_getter.side_effect = lambda *args, **kwargs: [sibling_key]
         # Helper returns empty list (siblings ignored) rather than None (skip).
         mock_s3_select.return_value = []
 
@@ -759,7 +761,14 @@ class TestParquetReportProcessor(MasuTestCase):
         )
         # Must not raise — sibling data should be written alongside part .0.
         report_processor._delete_old_data(filename)
-        mock_s3_select.assert_called_once()
+        # Getter is called once per parquet path (raw/daily/ocp-on-cloud).
+        mock_s3_select.assert_called_once_with(
+            self.tracing_id,
+            [sibling_key, sibling_key, sibling_key],
+            current_manifest_id=str(self.ocp_manifest_id),
+            current_reportnumhours="24",
+            context=report_processor.error_context,
+        )
         mock_delete.assert_called_once_with(self.tracing_id, [], report_processor.error_context)
 
     @patch("masu.processor._tasks.process.CostUsageReportStatus.objects")

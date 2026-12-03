@@ -592,17 +592,17 @@ class TestAWSUtils(MasuTestCase):
         self.assertEqual(result, ["other_18.parquet"])
 
     def test_select_ocp_s3_parquet_keys_to_clear_s3_error(self):
-        """S3 client errors return an empty delete list (do not skip processing)."""
+        """S3 client errors propagate so the day can be retried before write."""
         with patch("masu.util.aws.common.get_s3_resource") as mock_s3:
             mock_s3.return_value.Object.side_effect = ClientError({}, "HeadObject")
-            result = utils.select_ocp_s3_parquet_keys_to_clear(
-                "request_id",
-                ["other.parquet"],
-                current_manifest_id="42",
-                current_reportnumhours="24",
-                context={"provider_uuid": "abc"},
-            )
-        self.assertEqual(result, [])
+            with self.assertRaises(ClientError):
+                utils.select_ocp_s3_parquet_keys_to_clear(
+                    "request_id",
+                    ["other.parquet"],
+                    current_manifest_id="42",
+                    current_reportnumhours="24",
+                    context={"provider_uuid": "abc"},
+                )
 
     @patch("masu.util.aws.common.get_s3_resource")
     def test_batch_delete_s3_objects(self, mock_resource):

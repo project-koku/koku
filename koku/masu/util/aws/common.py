@@ -707,6 +707,11 @@ def select_ocp_s3_parquet_keys_to_clear(
             May be empty when only same-manifest siblings exist.
         None: Another manifest already has equal or greater hour coverage and
             there is nothing lesser to replace — caller should skip processing.
+
+    Raises:
+        EndpointConnectionError, ClientError: Propagated after logging so the
+            caller fails before marking parquet cleared or writing the day.
+            An empty list is reserved for a successful scan with nothing to delete.
     """
     int_current_hours = safe_str_int_conversion(current_reportnumhours)
     if int_current_hours is None:
@@ -744,7 +749,8 @@ def select_ocp_s3_parquet_keys_to_clear(
                 ),
                 exc_info=err,
             )
-            return []
+            # Do not return [] — that means "siblings only, proceed with write".
+            raise
 
     if not other_lesser and other_equal_or_greater:
         return None
