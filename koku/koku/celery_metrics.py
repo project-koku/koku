@@ -1,6 +1,4 @@
 """Prometheus metrics and structured duration logs for Celery task attempts."""
-import hashlib
-import hmac
 import inspect
 import logging
 import socket
@@ -11,10 +9,8 @@ from functools import lru_cache
 
 from celery.signals import task_postrun
 from celery.signals import task_prerun
-from django.conf import settings
 
 from api.common import log_json
-from masu.prometheus_stats import CELERY_TASK_DURATION_BY_CUSTOMER_SECONDS
 from masu.prometheus_stats import CELERY_TASK_DURATION_SECONDS
 from masu.prometheus_stats import CELERY_TASK_EXECUTIONS_TOTAL
 
@@ -93,18 +89,11 @@ def _queue_class(task):
     return "default"
 
 
-def _customer_bucket(schema, queue_class):
-    """Return an opaque, stable alias only for XL and penalty queue deliveries."""
+def _customer_schema(schema, queue_class):
+    """Return the raw customer schema only for XL and penalty queue deliveries."""
     if not schema or queue_class not in ("xl", "penalty"):
         return "other"
-
-    secret = str(getattr(settings, "SECRET_KEY", "") or "").encode("utf-8")
-    if not secret:
-        return "other"
-
-    message = f"koku-celery-customer:{schema}".encode()
-    alias = hmac.new(secret, message, hashlib.sha256).hexdigest()[:16]
-    return f"{queue_class}_{alias}"
+    return schema
 
 
 def _task_context(task, args, kwargs):
@@ -112,7 +101,7 @@ def _task_context(task, args, kwargs):
     request = getattr(task, "request", None)
     task_name = str(getattr(task, "name", None) or "unknown")
     queue_class = _queue_class(task)
-    customer_bucket = _customer_bucket(_extract_schema(task, args, kwargs), queue_class)
+    customer_schema = _customer_schema(_extract_schema(task, args, kwargs), queue_class)
 
     try:
         retries = max(0, int(getattr(request, "retries", 0) or 0))
@@ -123,7 +112,7 @@ def _task_context(task, args, kwargs):
     return {
         "task_name": task_name,
         "queue_class": queue_class,
-        "customer_bucket": customer_bucket,
+        "customer_schema": customer_schema,
         "retries": retries,
         "worker": str(worker),
     }
@@ -172,18 +161,17 @@ def _task_metrics_postrun(sender=None, task_id=None, task=None, state=None, **_s
     outcome = _task_outcome(state)
 
     try:
-        CELERY_TASK_DURATION_SECONDS.labels(context["task_name"], context["queue_class"]).observe(duration)
+        CELERY_TASK_DURATION_SECONDS.labels(
+            context["task_name"], context["queue_class"], context["customer_schema"]
+        ).observe(duration)
         CELERY_TASK_EXECUTIONS_TOTAL.labels(context["task_name"], context["queue_class"], outcome).inc()
-        CELERY_TASK_DURATION_BY_CUSTOMER_SECONDS.labels(context["task_name"], context["customer_bucket"]).observe(
-            duration
-        )
         LOG.info(
             log_json(
                 msg="Celery task attempt finished",
                 task_id=str(task_id),
                 task_name=context["task_name"],
                 queue_class=context["queue_class"],
-                customer_bucket=context["customer_bucket"],
+                customer_schema=context["customer_schema"],
                 duration_seconds=duration,
                 outcome=outcome,
                 retries=context["retries"],

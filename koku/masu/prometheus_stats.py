@@ -234,8 +234,8 @@ RTU_MARKUP_DURATION = Histogram(
 
 CELERY_TASK_DURATION_SECONDS = Histogram(
     "koku_celery_task_duration_seconds",
-    "Duration of each Celery task attempt in seconds",
-    ["task_name", "queue_class"],
+    "Duration of each Celery task attempt in seconds, by task, queue, and customer schema",
+    ["task_name", "queue_class", "customer_schema"],
     buckets=(0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600),
 )
 
@@ -243,13 +243,6 @@ CELERY_TASK_EXECUTIONS_TOTAL = Counter(
     "koku_celery_task_executions_total",
     "Number of completed Celery task attempts by outcome",
     ["task_name", "queue_class", "outcome"],
-)
-
-CELERY_TASK_DURATION_BY_CUSTOMER_SECONDS = Histogram(
-    "koku_celery_task_duration_by_customer_seconds",
-    "Duration of each Celery task attempt, with opaque aliases for XL and penalty customers",
-    ["task_name", "customer_bucket"],
-    buckets=(0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600),
 )
 
 SOURCES_KAFKA_LOOP_RETRY = Counter("sources_kafka_retry_errors", "Number of sources kafka retry errors")

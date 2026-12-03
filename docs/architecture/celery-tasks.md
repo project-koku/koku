@@ -1155,19 +1155,34 @@ Tasks expose Prometheus metrics:
 - `COST_MODEL_COST_UPDATE_ATTEMPTS_COUNTER` - Cost model update attempts
 
 Celery workers also record one duration observation per task attempt through the existing `/metrics` pull
-endpoint:
+endpoint. The signal hooks live in [celery_metrics.py](../../koku/koku/celery_metrics.py); metric definitions
+are in [prometheus_stats.py](../../koku/masu/prometheus_stats.py).
 
-- `koku_celery_task_duration_seconds` - Duration histogram by task name and normalized queue class
-  (`default`, `xl`, `penalty`)
+- `koku_celery_task_duration_seconds` - Duration histogram by task name, normalized queue class
+  (`default`, `xl`, `penalty`), and customer schema
 - `koku_celery_task_executions_total` - Attempt count by task name, queue class, and outcome
   (`success`, `failure`, `retry`, `other`)
-- `koku_celery_task_duration_by_customer_seconds` - Duration histogram by task and customer bucket.
-  Only XL and penalty routes receive stable HMAC aliases; all other executions use `other`.
+- The `customer_schema` label contains the raw schema name only for XL and penalty routes; all other
+  executions use `other`. This keeps customer attribution while avoiding customer labels on the
+  general queues.
 
 Task IDs stay out of metric labels. Each completion emits a structured log entry with the task ID, duration,
-outcome, retry count, worker, queue class, and customer bucket for Kibana investigation. Customer aliases
-are stable while the Django `SECRET_KEY` is unchanged. Histogram boundaries are 0.5, 1, 2, 5, 10, 30, 60,
-120, 300, 600, 1800, and 3600 seconds.
+outcome, retry count, worker, queue class, and customer schema for Kibana investigation. Each worker child
+process writes the histogram and execution counter to Prometheus multiprocess files. The probe server's
+[`/metrics` handler](../../koku/koku/probe_server.py) merges the files from the multiprocess worker
+registry on every scrape. Celery child recycling does not remove files for dead children; the worker pod's
+`/tmp` is cleared when the pod restarts. The shared duration histogram avoids a second copy of the bucket
+series for customer views, but it does not stop per-child file accumulation. The
+[`mark_process_dead` call](../../koku/gunicorn_conf.py) is for Gunicorn children and does not clean
+histogram or counter files; deleting those files would make the aggregated values drop. Measure file growth
+and scrape latency on long-lived workers before changing the task recycling limit or bucket boundaries. For a
+production `/tmp` snapshot (with `pods/exec` access):
+
+```sh
+oc --context=prod -n hccm-prod exec deploy/koku-clowder-worker-download -- sh -c 'ls /tmp/*.db | wc -l; du -sh /tmp'
+```
+
+Histogram boundaries are 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, and 3600 seconds.
 
 ### Task Inspection
 
