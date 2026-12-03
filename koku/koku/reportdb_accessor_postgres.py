@@ -120,12 +120,19 @@ class PostgresReportDBAccessor(ReportDBAccessor):
     ):
         """Return the SQL to check if data exists for a specific day.
 
-        When manifestid/reportnumhours are provided, only other manifests with
-        equal or greater hour coverage count (same-manifest splits are ignored).
+        When manifestid/reportnumhours are provided, only *known* other manifests
+        with equal or greater hour coverage count. Same-manifest splits are
+        ignored. Rows with NULL manifestid are also ignored: they are pre-upgrade
+        legacy writes and may be same-manifest size-split siblings that must not
+        block later parts after we started persisting manifestid.
         """
         manifest_clause = ""
         if manifestid is not None:
-            manifest_clause = f"AND manifestid IS DISTINCT FROM '{manifestid}'"
+            # Require non-NULL so upgrade-era NULL sibling rows do not look like
+            # another manifest under IS DISTINCT FROM.
+            manifest_clause = (
+                f"AND manifestid IS NOT NULL AND manifestid IS DISTINCT FROM '{manifestid}'"
+            )
         hours_clause = ""
         if reportnumhours is not None:
             hours_clause = f"AND reportnumhours >= {reportnumhours}"

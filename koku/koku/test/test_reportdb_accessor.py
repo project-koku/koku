@@ -114,8 +114,26 @@ class TestPostgresReportDBAccessor(TestCase):
             manifestid="42",
             reportnumhours=24,
         )
+        self.assertIn("manifestid IS NOT NULL", sql)
         self.assertIn("manifestid IS DISTINCT FROM '42'", sql)
         self.assertIn("reportnumhours >= 24", sql)
+
+    def test_get_check_day_exists_sql_ignores_null_manifestid_legacy_rows(self):
+        """Pre-upgrade NULL manifestid rows must not block later split parts."""
+        sql = self.accessor.get_check_day_exists_sql(
+            self.schema_name,
+            self.table_name,
+            self.source_uuid,
+            "2024",
+            "01",
+            "2024-01-15",
+            manifestid="42",
+            reportnumhours=24,
+        )
+        # NULL IS DISTINCT FROM '42' is true; requiring IS NOT NULL keeps those
+        # legacy same-manifest siblings from looking like another manifest.
+        self.assertIn("manifestid IS NOT NULL", sql)
+        self.assertLess(sql.index("manifestid IS NOT NULL"), sql.index("IS DISTINCT FROM"))
 
     def test_get_delete_by_month_sql(self):
         """Test delete by month SQL generation."""
