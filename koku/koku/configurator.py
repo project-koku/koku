@@ -62,6 +62,16 @@ class Configurator:
         pass
 
     @staticmethod
+    def get_in_memory_db_username():
+        """Obtain in memory (redis) db username."""
+        return None
+
+    @staticmethod
+    def get_in_memory_db_password():
+        """Obtain in memory (redis) db password."""
+        return None
+
+    @staticmethod
     def get_kafka_broker_list():
         """Obtain kafka broker host address."""
         pass
@@ -400,17 +410,17 @@ class ClowderConfigurator(Configurator):
     @staticmethod
     def get_feature_flag_host():
         """Obtain feature flag (Unleash) host."""
-        return LoadedConfig.featureFlags.hostname
+        return getattr(LoadedConfig.featureFlags, "hostname", None)
 
     @staticmethod
     def get_feature_flag_port():
         """Obtain feature flag (Unleash) port."""
-        return LoadedConfig.featureFlags.port
+        return getattr(LoadedConfig.featureFlags, "port", None)
 
     @staticmethod
     def get_feature_flag_token():
         """Obtain feature flag (Unleash) token."""
-        return LoadedConfig.featureFlags.clientAccessToken
+        return getattr(LoadedConfig.featureFlags, "clientAccessToken", None)
 
     @staticmethod
     def get_in_memory_db_host():
@@ -421,6 +431,16 @@ class ClowderConfigurator(Configurator):
     def get_in_memory_db_port():
         """Obtain in memory (redis) db port."""
         return LoadedConfig.inMemoryDb.port
+
+    @staticmethod
+    def get_in_memory_db_username():
+        """Obtain in memory (redis) db username."""
+        return LoadedConfig.inMemoryDb.username
+
+    @staticmethod
+    def get_in_memory_db_password():
+        """Obtain in memory (redis) db password."""
+        return LoadedConfig.inMemoryDb.password
 
     @staticmethod
     def get_kafka_broker_list():

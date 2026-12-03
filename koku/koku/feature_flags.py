@@ -27,11 +27,10 @@ def fallback_development_true(feature_name: str, context: dict) -> bool:
 
 
 class MockUnleashClient:
-    """Mock Unleash Client for ONPREM mode."""
+    """Use flag fallbacks when Unleash is disabled, with optional on-prem defaults."""
 
     ONPREM_FLAG_DEFAULTS = {
         "cost-management.backend.currency-discovery-optimization": False,
-        "cost-management.backend.aws_empty_split_finalization": True,
         "cost-management.backend.ocp_gpu_cost_model": True,
         "cost-management.backend.disable-ingress-rate-limit": True,
         "cost-management.backend.override_customer_group_by_limit": False,
@@ -40,9 +39,10 @@ class MockUnleashClient:
         "cost-management.backend.ocp_hive_zero_pad_partitions": True,
     }
 
-    def __init__(self, app_name, environment, instance_id, **kwargs):
+    def __init__(self, app_name, environment, instance_id, onprem=True, **kwargs):
         """Initialize mock client with static context."""
         LOG.info("Using MockUnleashClient - Unleash is disabled")
+        self.onprem = onprem
         self.unleash_instance_id = instance_id
         self.unleash_static_context = {"appName": app_name, "environment": environment}
 
@@ -55,10 +55,10 @@ class MockUnleashClient:
         # ONPREM IQE test setting for constant-currency feature flag
         # Set to True to enable constant-currency in ONPREM IQE test runs
         # Set to False to disable (current setting)
-        if settings.IQE_TEST_RUN and feature_name == "cost-management.backend.constant-currency":
+        if self.onprem and settings.IQE_TEST_RUN and feature_name == "cost-management.backend.constant-currency":
             return True
 
-        if feature_name in self.ONPREM_FLAG_DEFAULTS:
+        if self.onprem and feature_name in self.ONPREM_FLAG_DEFAULTS:
             return self.ONPREM_FLAG_DEFAULTS[feature_name]
 
         merged_context = self.unleash_static_context.copy()
@@ -74,12 +74,13 @@ class MockUnleashClient:
 
 
 # Create the appropriate client based on settings
-if settings.ONPREM:
-    LOG.info("Unleash is disabled via ONPREM setting")
+if settings.ONPREM or not settings.UNLEASH_URL:
+    LOG.info("Unleash is disabled by on-prem mode or absent provider configuration")
     UNLEASH_CLIENT = MockUnleashClient(
         app_name="Cost Management",
         environment=ENVIRONMENT.get_value("KOKU_SENTRY_ENVIRONMENT", default="development"),
         instance_id=ENVIRONMENT.get_value("APP_POD_NAME", default="unleash-client-python"),
+        onprem=settings.ONPREM,
     )
 else:
     LOG.info("Unleash is enabled - connecting to Unleash server")
