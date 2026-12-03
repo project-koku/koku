@@ -130,9 +130,7 @@ class PostgresReportDBAccessor(ReportDBAccessor):
         if manifestid is not None:
             # Require non-NULL so upgrade-era NULL sibling rows do not look like
             # another manifest under IS DISTINCT FROM.
-            manifest_clause = (
-                f"AND manifestid IS NOT NULL AND manifestid IS DISTINCT FROM '{manifestid}'"
-            )
+            manifest_clause = f"AND manifestid IS NOT NULL AND manifestid IS DISTINCT FROM '{manifestid}'"
         hours_clause = ""
         if reportnumhours is not None:
             hours_clause = f"AND reportnumhours >= {reportnumhours}"
