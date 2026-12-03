@@ -285,6 +285,50 @@ class TestCostUsageReportStatus(MasuTestCase):
         self.assertEqual(reset.timeout_timestamp, deadline)
         self.assertEqual(reset.metadata, {"billing_month": "2026-06-01", "keep_earlier_deadline": True})
 
+    def test_create_or_reset_timeout_keep_highest_manifest_id(self):
+        """With keep_highest_manifest_id a lower manifest id never replaces a higher one already stored."""
+        kwargs = {
+            "task_name": "test_task",
+            "task_args": [],
+            "provider_uuid": self.aws_provider_uuid,
+            "queue_name": "q",
+            "keep_highest_manifest_id": True,
+        }
+        for manifest_id in (2, 10, 2, "9", 11, "3"):
+            row = DelayedCeleryTasks.create_or_reset_timeout(task_kwargs={"manifest_id": manifest_id}, **kwargs)
+        row.refresh_from_db()
+        self.assertEqual(row.task_kwargs["manifest_id"], 11)
+
+    def test_create_or_reset_timeout_keep_highest_manifest_id_handles_missing_and_non_numeric_ids(self):
+        """A missing id never replaces a stored one, and a non-numeric id falls back to the latest call."""
+        kwargs = {
+            "task_name": "test_task",
+            "task_args": [],
+            "provider_uuid": self.aws_provider_uuid,
+            "queue_name": "q",
+            "keep_highest_manifest_id": True,
+        }
+        DelayedCeleryTasks.create_or_reset_timeout(task_kwargs={"manifest_id": None}, **kwargs)
+        row = DelayedCeleryTasks.create_or_reset_timeout(task_kwargs={"manifest_id": 5}, **kwargs)
+        self.assertEqual(row.task_kwargs["manifest_id"], 5)
+        row = DelayedCeleryTasks.create_or_reset_timeout(task_kwargs={"manifest_id": None}, **kwargs)
+        self.assertEqual(row.task_kwargs["manifest_id"], 5)
+        row = DelayedCeleryTasks.create_or_reset_timeout(task_kwargs={"manifest_id": "not-a-number"}, **kwargs)
+        self.assertEqual(row.task_kwargs["manifest_id"], "not-a-number")
+
+    def test_create_or_reset_timeout_latest_manifest_id_wins_by_default(self):
+        """Without keep_highest_manifest_id the payload keeps following the latest call."""
+        kwargs = {
+            "task_name": "test_task",
+            "task_args": [],
+            "provider_uuid": self.aws_provider_uuid,
+            "queue_name": "q",
+        }
+        for manifest_id in (10, 2):
+            row = DelayedCeleryTasks.create_or_reset_timeout(task_kwargs={"manifest_id": manifest_id}, **kwargs)
+        row.refresh_from_db()
+        self.assertEqual(row.task_kwargs["manifest_id"], 2)
+
     def test_create_or_reset_timeout_merge_date_range(self):
         """merge_date_range widens start/end against the locked existing row."""
         provider_uuid = self.aws_provider_uuid

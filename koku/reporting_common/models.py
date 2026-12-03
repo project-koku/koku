@@ -269,6 +269,18 @@ class DelayedCeleryTasks(models.Model):
         return merged
 
     @staticmethod
+    def _highest_manifest_id(existing_manifest_id, new_manifest_id):
+        """Return the newer of two manifest ids; an id that is not numeric lets the new one win."""
+        if existing_manifest_id is None:
+            return new_manifest_id
+        if new_manifest_id is None:
+            return existing_manifest_id
+        try:
+            return existing_manifest_id if int(existing_manifest_id) > int(new_manifest_id) else new_manifest_id
+        except (TypeError, ValueError):
+            return new_manifest_id
+
+    @staticmethod
     def _keyed_filters_and_metadata(billing_month, work_key):
         """Row lookup filters and new-row metadata for the billing_month/work_key keying."""
         filters = {}
@@ -297,6 +309,7 @@ class DelayedCeleryTasks(models.Model):
         merge_date_range=False,
         keep_earlier_deadline=False,
         work_key=None,
+        keep_highest_manifest_id=False,
     ):
         """
         Saves data regarding to the celery task being delayed.
@@ -318,7 +331,10 @@ class DelayedCeleryTasks(models.Model):
         its deadline can only move earlier, whichever caller resets it, so
         no stream of calls can postpone the task indefinitely. The mark
         goes with the row when the task fires; unmarked rows keep the
-        ordinary debounce.
+        ordinary debounce. Apart from the merged date range, the latest call
+        replaces the payload; when ``keep_highest_manifest_id`` is True the
+        stored ``manifest_id`` is the highest one seen instead, so a delayed or
+        retried call that lands after a newer one cannot move it back.
         """
         filters = {"task_name": task_name, "provider_uuid": provider_uuid}
         key_filters, key_metadata = cls._keyed_filters_and_metadata(billing_month, work_key)
@@ -333,6 +349,12 @@ class DelayedCeleryTasks(models.Model):
             if existing_task:
                 if merge_date_range:
                     task_kwargs = cls._merge_task_kwargs_date_range(existing_task.task_kwargs, task_kwargs)
+                if keep_highest_manifest_id:
+                    manifest_id = cls._highest_manifest_id(
+                        existing_task.task_kwargs.get("manifest_id"), task_kwargs.get("manifest_id")
+                    )
+                    if manifest_id is not None:
+                        task_kwargs = {**task_kwargs, "manifest_id": manifest_id}
                 # Refresh payload so the latest args/kwargs/queue win on fire.
                 if not task_kwargs.get("tracing_id") and existing_task.task_kwargs.get("tracing_id"):
                     task_kwargs = {**task_kwargs, "tracing_id": existing_task.task_kwargs["tracing_id"]}
