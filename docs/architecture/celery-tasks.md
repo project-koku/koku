@@ -1166,12 +1166,24 @@ are in [prometheus_stats.py](../../koku/masu/prometheus_stats.py).
   executions use `other`. This keeps customer attribution while avoiding customer labels on the
   general queues.
 
-Task IDs stay out of metric labels. Each completion emits a structured log entry with the task ID, duration,
-outcome, retry count, worker, queue class, and customer schema for Kibana investigation. Celery children send
-the metric event to a bounded in-memory queue; a consumer in the long-lived worker parent updates the
-histogram and execution counter. This keeps these task metrics in the parent's multiprocess files instead of
-creating histogram and counter files for every recycled child. If the queue fills, the metric event is dropped
-and logged while task processing continues.
+Task IDs stay out of metric labels. Each completed pool attempt emits a structured log entry with the task ID,
+duration, outcome, retry count, worker, queue class, and customer schema for Kibana investigation. The
+[`TaskMetricsRequest`](../../koku/koku/celery_metrics.py) used by
+[`LogErrorsTask`](../../koku/koku/celery.py) records from the worker parent's pool callbacks. There is no
+metrics queue, consumer thread, or child signal writer. Celery generates an optimized `on_success` method;
+the request wraps that final bound callback during initialization and preserves Celery's acknowledgement,
+retry, and failure handling.
+
+Completed child results supply their execution runtime. Worker loss and hard timeouts without a child result
+use monotonic elapsed time since pool acceptance, including any delay before the parent detects the failure.
+Duplicate callback notifications are counted once per request. Attempts that never reach pool acceptance
+and direct/eager execution do not produce these pool metrics. Terminating the entire worker pod before a
+callback or scrape can still lose observations.
+
+Async prefork callbacks execute on the parent event loop. For the threaded pool fallback, a lock around
+metric updates and `os.register_at_fork` handlers ensure a fork waits for those updates to finish; the lock
+is released in both parent and child. The parent alone writes these task metrics, avoiding a new pair of
+histogram and counter files for every recycled child.
 
 The probe server's [`/metrics` handler](../../koku/koku/probe_server.py) merges multiprocess files on every
 scrape. The parent histogram and counter files remain between scrapes because they hold cumulative values for

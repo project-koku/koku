@@ -1,18 +1,18 @@
-"""Prometheus metrics and structured duration logs for Celery task attempts."""
+"""Parent-side Prometheus metrics and duration logs for Celery pool attempts."""
 import inspect
 import logging
-import multiprocessing
-import queue
-import socket
+import os
 import threading
-import time
 from collections.abc import Mapping
 from functools import lru_cache
+from time import monotonic
 
-from celery.signals import task_postrun
-from celery.signals import task_prerun
-from celery.signals import worker_before_create_process
-from celery.signals import worker_ready
+from billiard.einfo import ExceptionWithTraceback
+from celery.exceptions import Ignore
+from celery.exceptions import Reject
+from celery.exceptions import Retry
+from celery.exceptions import Terminated
+from celery.worker.request import Request
 
 from api.common import log_json
 from masu.prometheus_stats import CELERY_TASK_DURATION_SECONDS
@@ -20,12 +20,14 @@ from masu.prometheus_stats import CELERY_TASK_EXECUTIONS_TOTAL
 
 LOG = logging.getLogger(__name__)
 
-_RUNNING_TASKS = {}
-_RUNNING_TASKS_LOCK = threading.Lock()
-_METRIC_EVENTS = None
-_METRIC_EVENTS_LOCK = threading.Lock()
-_METRIC_EVENT_CONSUMER = None
-_METRIC_EVENT_QUEUE_SIZE = 8192
+# Async prefork callbacks run on the parent hub. Also protect threaded pool
+# callbacks: no fork may inherit Prometheus locks held by these metric writes.
+_METRIC_WRITE_LOCK = threading.Lock()
+os.register_at_fork(
+    before=_METRIC_WRITE_LOCK.acquire,
+    after_in_parent=_METRIC_WRITE_LOCK.release,
+    after_in_child=_METRIC_WRITE_LOCK.release,
+)
 
 
 @lru_cache(maxsize=256)
@@ -84,8 +86,7 @@ def _extract_schema(task, args, kwargs):
 
 def _queue_class(task):
     """Normalize the delivered queue name to the bounded routing class label."""
-    request = getattr(task, "request", None)
-    delivery_info = getattr(request, "delivery_info", None) or {}
+    delivery_info = getattr(task, "delivery_info", None) or {}
     if not isinstance(delivery_info, Mapping):
         return "default"
 
@@ -104,186 +105,79 @@ def _customer_schema(schema, queue_class):
     return schema
 
 
-def _prepare_metric_event_queue(**_signal_kwargs):
-    """Create the child-to-parent queue before Celery forks a pool process."""
-    global _METRIC_EVENTS
-    if _METRIC_EVENTS is not None:
-        return
-
-    with _METRIC_EVENTS_LOCK:
-        if _METRIC_EVENTS is None:
-            _METRIC_EVENTS = multiprocessing.Queue(maxsize=_METRIC_EVENT_QUEUE_SIZE)
-
-
 def _record_task_metric_event(event):
-    """Update the task metrics from the worker parent process."""
+    """Update cumulative task metrics only from the pool's parent callbacks."""
     task_name, queue_class, customer_schema, duration, outcome = event
-    CELERY_TASK_DURATION_SECONDS.labels(task_name, queue_class, customer_schema).observe(duration)
-    CELERY_TASK_EXECUTIONS_TOTAL.labels(task_name, queue_class, outcome).inc()
+    with _METRIC_WRITE_LOCK:
+        CELERY_TASK_DURATION_SECONDS.labels(task_name, queue_class, customer_schema).observe(duration)
+        CELERY_TASK_EXECUTIONS_TOTAL.labels(task_name, queue_class, outcome).inc()
 
 
-def _consume_metric_events():
-    """Keep task metric writes in the long-lived worker parent, not recycled children."""
-    while True:
+class TaskMetricsRequest(Request):
+    """Record completed pool attempts without child writers or a metrics queue."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._metrics_started = None
+        self._metrics_recorded = False
+        # Celery's create_request_cls overrides on_success on the generated
+        # subclass. Wrap that final bound callback, preserving its ack behavior.
+        self._metrics_pool_callback = self.on_success
+        self.on_success = self._metrics_on_success
+
+    def on_accepted(self, pid, time_accepted):
+        """Use the pool's monotonic acceptance time for missing child results."""
+        self._metrics_started = time_accepted
+        return super().on_accepted(pid, time_accepted)
+
+    def _metrics_on_success(self, result, **kwargs):
+        failed, retval, runtime = result
+        outcome = self._failure_outcome(retval) if failed else "success"
+        self._record_attempt(runtime, outcome)
+        return self._metrics_pool_callback(result, **kwargs)
+
+    @staticmethod
+    def _failure_outcome(exc_info):
+        exc = exc_info.exception
+        if isinstance(exc, ExceptionWithTraceback):
+            exc = exc.exc
+        if isinstance(exc, Retry):
+            return "retry"
+        if isinstance(exc, (Ignore, Reject, Terminated)):
+            return "other"
+        return "failure"
+
+    def on_failure(self, exc_info, send_failed_event=True, return_ok=False):
+        """Include worker loss and hard timeouts reported by billiard."""
+        if self._metrics_started is not None:
+            self._record_attempt(monotonic() - self._metrics_started, self._failure_outcome(exc_info))
+        return super().on_failure(exc_info, send_failed_event=send_failed_event, return_ok=return_ok)
+
+    def _record_attempt(self, duration, outcome):
+        with _METRIC_WRITE_LOCK:
+            if self._metrics_recorded:
+                return
+            self._metrics_recorded = True
         try:
-            event = _METRIC_EVENTS.get(timeout=1)
-        except queue.Empty:
-            continue
-
-        try:
-            _record_task_metric_event(event)
+            queue_class = _queue_class(self)
+            customer_schema = _customer_schema(_extract_schema(self.task, self.args, self.kwargs), queue_class)
+            duration = max(0.0, float(duration))
+            fields = {
+                "task_id": self.id,
+                "task_name": self.task.name,
+                "queue_class": queue_class,
+                "customer_schema": customer_schema,
+                "duration_seconds": duration,
+                "outcome": outcome,
+                "retries": self.request_dict.get("retries", 0),
+                "worker": self.hostname,
+            }
         except Exception:
-            LOG.exception("Unable to aggregate Celery task duration metrics in worker parent")
-
-
-def _start_metric_event_consumer(**_signal_kwargs):
-    """Start the parent consumer after the prefork pool is running."""
-    global _METRIC_EVENT_CONSUMER
-    if _METRIC_EVENTS is None:
-        return
-
-    with _METRIC_EVENTS_LOCK:
-        if _METRIC_EVENT_CONSUMER is not None and _METRIC_EVENT_CONSUMER.is_alive():
+            LOG.exception("Unable to prepare Celery task duration metrics")
             return
 
-        _METRIC_EVENT_CONSUMER = threading.Thread(
-            target=_consume_metric_events,
-            name="celery-task-metric-aggregator",
-            daemon=True,
-        )
-        _METRIC_EVENT_CONSUMER.start()
-
-
-def _publish_task_metric_event(context, duration, outcome):
-    """Queue a child result for aggregation in the worker parent."""
-    event = (
-        context["task_name"],
-        context["queue_class"],
-        context["customer_schema"],
-        duration,
-        outcome,
-    )
-    if _METRIC_EVENTS is None:
-        _record_task_metric_event(event)
-        return
-
-    try:
-        _METRIC_EVENTS.put_nowait(event)
-    except queue.Full:
-        LOG.warning(
-            log_json(
-                msg="Dropped Celery task metric event because the parent queue is full",
-                task_name=context["task_name"],
-                queue_class=context["queue_class"],
-                customer_schema=context["customer_schema"],
-            )
-        )
-
-
-def _task_context(task, args, kwargs):
-    """Build metric labels and log fields for one task attempt."""
-    request = getattr(task, "request", None)
-    task_name = str(getattr(task, "name", None) or "unknown")
-    queue_class = _queue_class(task)
-    customer_schema = _customer_schema(_extract_schema(task, args, kwargs), queue_class)
-
-    try:
-        retries = max(0, int(getattr(request, "retries", 0) or 0))
-    except (TypeError, ValueError):
-        retries = 0
-
-    worker = getattr(request, "hostname", None) or socket.gethostname()
-    return {
-        "task_name": task_name,
-        "queue_class": queue_class,
-        "customer_schema": customer_schema,
-        "retries": retries,
-        "worker": str(worker),
-    }
-
-
-def _task_metrics_prerun(sender=None, task_id=None, task=None, args=None, kwargs=None, **_signal_kwargs):
-    """Remember the monotonic start time for this task attempt."""
-    task = task or sender
-    if task is None or task_id is None:
-        return
-
-    key = (str(task_id), threading.get_ident())
-    try:
-        context = _task_context(task, args, kwargs)
-        started = time.perf_counter()
-    except Exception:
-        LOG.exception("Unable to prepare Celery task duration metrics")
-        return
-
-    with _RUNNING_TASKS_LOCK:
-        _RUNNING_TASKS[key] = (started, context)
-
-
-def _task_outcome(state):
-    """Normalize Celery states to a small, stable counter label set."""
-    return {
-        "SUCCESS": "success",
-        "FAILURE": "failure",
-        "RETRY": "retry",
-    }.get(str(state or "").upper(), "other")
-
-
-def _task_metrics_postrun(sender=None, task_id=None, task=None, state=None, **_signal_kwargs):
-    """Observe and log the duration of one Celery task attempt."""
-    if task_id is None:
-        return
-
-    key = (str(task_id), threading.get_ident())
-    with _RUNNING_TASKS_LOCK:
-        execution = _RUNNING_TASKS.pop(key, None)
-    if execution is None:
-        return
-
-    started, context = execution
-    duration = max(0.0, time.perf_counter() - started)
-    outcome = _task_outcome(state)
-
-    try:
-        _publish_task_metric_event(context, duration, outcome)
-    except Exception:
-        # Telemetry failures must not change the result of a completed task.
-        LOG.exception("Unable to publish Celery task duration metrics")
-
-    LOG.info(
-        log_json(
-            msg="Celery task attempt finished",
-            task_id=str(task_id),
-            task_name=context["task_name"],
-            queue_class=context["queue_class"],
-            customer_schema=context["customer_schema"],
-            duration_seconds=duration,
-            outcome=outcome,
-            retries=context["retries"],
-            worker=context["worker"],
-        )
-    )
-
-
-def register_celery_task_metrics():
-    """Register task lifecycle signal receivers once per worker process."""
-    task_prerun.connect(
-        _task_metrics_prerun,
-        weak=False,
-        dispatch_uid="koku_celery_task_metrics_prerun",
-    )
-    task_postrun.connect(
-        _task_metrics_postrun,
-        weak=False,
-        dispatch_uid="koku_celery_task_metrics_postrun",
-    )
-    worker_before_create_process.connect(
-        _prepare_metric_event_queue,
-        weak=False,
-        dispatch_uid="koku_celery_task_metric_queue",
-    )
-    worker_ready.connect(
-        _start_metric_event_consumer,
-        weak=False,
-        dispatch_uid="koku_celery_task_metric_consumer",
-    )
+        try:
+            _record_task_metric_event((self.task.name, queue_class, customer_schema, duration, outcome))
+        except Exception:
+            LOG.exception("Unable to record Celery task duration metrics")
+        LOG.info(log_json(msg="Celery task attempt finished", **fields))

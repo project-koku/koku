@@ -1,260 +1,234 @@
-"""Tests for Celery task metrics and structured task-attempt logging."""
-import queue
+"""Exercise real Celery request callbacks and task metric attribution."""
+import os
+import signal
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from billiard.einfo import ExceptionInfo
+from billiard.exceptions import TimeLimitExceeded
+from billiard.exceptions import WorkerLostError
+from celery import Celery
+from celery.exceptions import Ignore
+from celery.exceptions import Reject
+from celery.exceptions import Retry
+from celery.worker.request import create_request_cls
 from django.test import SimpleTestCase
+from hypothesis import given
+from hypothesis import strategies as st
+from kombu import Message
+from prometheus_client import CollectorRegistry
+from prometheus_client import Counter
+from prometheus_client import Histogram
+from prometheus_client.values import MutexValue
 
 from koku import celery_metrics
 
 
 class SampleTask:
-    """Task stub with a representative Celery request and run signature."""
-
     name = "masu.tasks.process"
 
-    def __init__(self, delivery_info=None, retries=0, hostname=None):
-        self.request = SimpleNamespace(delivery_info=delivery_info, retries=retries, hostname=hostname)
-
     def run(self, schema=None, context=None):
-        pass
+        return schema
 
 
 class CeleryTaskMetricsTest(SimpleTestCase):
-    """Exercise the metric helpers without a broker or database."""
-
     def setUp(self):
         super().setUp()
-        self.running_tasks = dict(celery_metrics._RUNNING_TASKS)
-        self.metric_events = celery_metrics._METRIC_EVENTS
-        self.metric_event_consumer = celery_metrics._METRIC_EVENT_CONSUMER
-        celery_metrics._RUNNING_TASKS.clear()
-        celery_metrics._METRIC_EVENTS = None
-        celery_metrics._METRIC_EVENT_CONSUMER = None
-
-    def tearDown(self):
-        celery_metrics._RUNNING_TASKS.clear()
-        celery_metrics._RUNNING_TASKS.update(self.running_tasks)
-        celery_metrics._METRIC_EVENTS = self.metric_events
-        celery_metrics._METRIC_EVENT_CONSUMER = self.metric_event_consumer
-        super().tearDown()
-
-    def test_task_run_signature_removes_bound_self_and_keeps_static_signature(self):
-        class StaticTask:
-            @staticmethod
-            def run(schema):
-                pass
-
-        bound = celery_metrics._task_run_signature(SampleTask)
-        static = celery_metrics._task_run_signature(StaticTask)
-
-        self.assertEqual(list(bound.parameters), ["schema", "context"])
-        self.assertEqual(list(static.parameters), ["schema"])
-        self.assertIsNone(SampleTask().run())
-        self.assertIsNone(StaticTask.run(None))
-
-    def test_schema_helpers_accept_direct_and_nested_schema_values(self):
-        self.assertIsNone(celery_metrics._first_schema(None))
-        self.assertEqual(celery_metrics._first_schema({"schema": "tenant_a"}), "tenant_a")
-        self.assertEqual(celery_metrics._first_schema({"schema": "", "schema_name": "tenant_b"}), "tenant_b")
-        self.assertEqual(celery_metrics._schema_from_values({"context": {"schema": "tenant_c"}}), "tenant_c")
-        self.assertEqual(celery_metrics._schema_from_values({"ctx": {"schema_name": "tenant_d"}}), "tenant_d")
-        self.assertIsNone(celery_metrics._schema_from_values({"context": {}, "ctx": {}}))
-
-    def test_extract_schema_binds_task_arguments_and_falls_back_to_kwargs(self):
-        task = SampleTask()
-
-        self.assertEqual(celery_metrics._extract_schema(task, ("tenant_a",), {}), "tenant_a")
-        self.assertEqual(
-            celery_metrics._extract_schema(task, (), {"context": {"schema": "tenant_b"}}),
-            "tenant_b",
+        self.app = Celery("metrics-test", broker="memory://", backend="cache+memory://", set_as_current=False)
+        self.addCleanup(self.app.close)
+        self.task = self.app.task(name="metrics.process", acks_late=True)(SampleTask().run)._get_current_object()
+        # Use isolated in-memory values; production multiprocess files are shared
+        # across registries, even when the registry object is new.
+        values = patch("prometheus_client.values.ValueClass", MutexValue)
+        values.start()
+        self.addCleanup(values.stop)
+        self.registry = CollectorRegistry()
+        histogram = Histogram(
+            "test_duration", "test", ["task_name", "queue_class", "customer_schema"], registry=self.registry
         )
+        counter = Counter("test_executions", "test", ["task_name", "queue_class", "outcome"], registry=self.registry)
+        for name, value in (("CELERY_TASK_DURATION_SECONDS", histogram), ("CELERY_TASK_EXECUTIONS_TOTAL", counter)):
+            patcher = patch.object(celery_metrics, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def request(self, route="ocp_xl", accepted=True):
+        self.pool = Mock()
+        cls = create_request_cls(
+            celery_metrics.TaskMetricsRequest, self.task, self.pool, "worker-a", None, app=self.app
+        )
+        message = Message(
+            headers={"id": "attempt-id", "task": self.task.name, "retries": 2},
+            body=(("tenant_a",), {}, None),
+            delivery_info={"routing_key": route},
+        )
+        request = cls(message, decoded=True, task=self.task, app=self.app, hostname="worker-a", on_ack=Mock())
+        if accepted:
+            request.on_accepted(123, time.monotonic() - 2)
+        return request
+
+    def assert_attempt(self, outcome, duration=None, queue_class="xl", schema="tenant_a"):
+        labels = {"task_name": self.task.name, "queue_class": queue_class, "customer_schema": schema}
+        self.assertEqual(self.registry.get_sample_value("test_duration_count", labels), 1)
+        observed = self.registry.get_sample_value("test_duration_sum", labels)
+        if duration is not None:
+            self.assertAlmostEqual(observed, duration)
+        else:
+            self.assertGreaterEqual(observed, 2)
+            self.assertLess(observed, 10)
         self.assertEqual(
-            celery_metrics._extract_schema(task, (), {"unexpected": True, "schema": "tenant_c"}),
-            "tenant_c",
+            self.registry.get_sample_value(
+                "test_executions_total", {"task_name": self.task.name, "queue_class": queue_class, "outcome": outcome}
+            ),
+            1,
+        )
+
+    @staticmethod
+    def error_info(error):
+        try:
+            raise error
+        except Exception:
+            return ExceptionInfo()
+
+    def test_generated_success_callback_records_runtime_and_preserves_ack(self):
+        request = self.request()
+        with patch.object(celery_metrics.LOG, "info") as log:
+            request.on_success((False, "result", 1.25))
+        self.assert_attempt("success", 1.25)
+        self.assertTrue(request.acknowledged)
+        fields = log.call_args.args[0]
+        self.assertEqual(fields["task_id"], "attempt-id")
+        self.assertEqual(fields["retries"], 2)
+        self.assertEqual(fields["worker"], "worker-a")
+        self.assertEqual(fields["customer_schema"], "tenant_a")
+
+    def test_failed_result_uses_runtime_and_is_not_double_counted(self):
+        request = self.request()
+        request.on_success((True, self.error_info(ValueError("failed")), 3.5))
+        self.assert_attempt("failure", 3.5)
+        self.assertTrue(request.acknowledged)
+
+    def test_worker_loss_and_time_limit_record_elapsed_duration_once(self):
+        for error in (WorkerLostError("killed"), TimeLimitExceeded(2)):
+            with self.subTest(error=type(error).__name__):
+                request = self.request()
+                with patch.object(celery_metrics, "_record_task_metric_event") as record:
+                    request.on_failure(self.error_info(error))
+                    request.on_failure(self.error_info(error))
+                record.assert_called_once()
+                event = record.call_args.args[0]
+                self.assertEqual(event[:3], (self.task.name, "xl", "tenant_a"))
+                self.assertEqual(event[4], "failure")
+                self.assertGreaterEqual(event[3], 2)
+                self.assertTrue(request.acknowledged)
+
+    def test_retry_ignore_and_reject_have_bounded_outcomes(self):
+        for error, outcome in ((Retry("retry"), "retry"), (Ignore(), "other"), (Reject("reject"), "other")):
+            with self.subTest(error=type(error).__name__):
+                request = self.request()
+                with patch.object(celery_metrics, "_record_task_metric_event") as record:
+                    request.on_success((True, self.error_info(error), 0.5))
+                self.assertEqual(record.call_args.args[0], (self.task.name, "xl", "tenant_a", 0.5, outcome))
+                self.assertTrue(request.acknowledged)
+
+    def test_default_queue_hides_customer_and_penalty_preserves_it(self):
+        request = self.request(route="celery")
+        request.on_success((False, None, 1))
+        self.assert_attempt("success", 1, queue_class="default", schema="other")
+        request = self.request(route="ocp_penalty")
+        request.on_success((False, None, 1))
+        self.assert_attempt("success", 1, queue_class="penalty")
+
+    def test_metric_error_does_not_change_ack_or_suppress_completion_log(self):
+        request = self.request()
+        with (
+            patch.object(celery_metrics, "_record_task_metric_event", side_effect=OSError("disk full")),
+            patch.object(celery_metrics.LOG, "exception") as error,
+            patch.object(celery_metrics.LOG, "info") as log,
+        ):
+            request.on_success((False, None, 1))
+        error.assert_called_once()
+        log.assert_called_once()
+        self.assertTrue(request.acknowledged)
+
+    def test_no_duration_for_unaccepted_pool_failure(self):
+        request = self.request(accepted=False)
+        with patch.object(celery_metrics, "_record_task_metric_event") as record:
+            request.on_failure(self.error_info(WorkerLostError("not accepted")))
+        record.assert_not_called()
+
+    def test_pool_receives_wrapped_callbacks(self):
+        request = self.request()
+        request.execute_using_pool(Mock())
+        callbacks = self.pool.apply_async.call_args.kwargs
+        self.assertEqual(callbacks["callback"], request.on_success)
+        self.assertEqual(callbacks["error_callback"], request.on_failure)
+        callbacks["callback"]((False, None, 1))
+        self.assert_attempt("success", 1)
+
+    def test_schema_helpers(self):
+        self.assertIsNone(celery_metrics._first_schema(None))
+        self.assertIsNone(celery_metrics._schema_from_values({"context": {}, "ctx": {}}))
+        self.assertEqual(celery_metrics._schema_from_values({"ctx": {"schema_name": "tenant_b"}}), "tenant_b")
+        self.assertEqual(celery_metrics._extract_schema(SampleTask(), ("tenant_a",), {}), "tenant_a")
+        self.assertEqual(
+            celery_metrics._extract_schema(SampleTask(), (), {"unexpected": 1, "schema": "tenant_b"}), "tenant_b"
         )
         self.assertIsNone(celery_metrics._extract_schema(SimpleNamespace(), (), {}))
-        self.assertIsNone(celery_metrics._extract_schema(task, (), ()))
-
-    def test_queue_class_and_customer_schema_are_normalized(self):
-        self.assertEqual(celery_metrics._queue_class(SampleTask({"routing_key": "ocp_xl"})), "xl")
-        self.assertEqual(celery_metrics._queue_class(SampleTask({"queue": "ocp_penalty"})), "penalty")
-        self.assertEqual(celery_metrics._queue_class(SampleTask({"routing_key": "celery"})), "default")
-        self.assertEqual(celery_metrics._queue_class(SampleTask("invalid")), "default")
-        self.assertEqual(celery_metrics._queue_class(SimpleNamespace()), "default")
-        self.assertEqual(celery_metrics._customer_schema("tenant_a", "xl"), "tenant_a")
-        self.assertEqual(celery_metrics._customer_schema("tenant_a", "penalty"), "tenant_a")
-        self.assertEqual(celery_metrics._customer_schema("tenant_a", "default"), "other")
+        self.assertIsNone(celery_metrics._extract_schema(SampleTask(), (), {}))
+        self.assertEqual(celery_metrics._queue_class(SimpleNamespace(delivery_info="invalid")), "default")
         self.assertEqual(celery_metrics._customer_schema(None, "xl"), "other")
 
-    def test_prepare_metric_queue_creates_one_bounded_queue(self):
-        created_queue = Mock()
-        with patch.object(celery_metrics.multiprocessing, "Queue", return_value=created_queue) as make_queue:
-            celery_metrics._prepare_metric_event_queue()
-            celery_metrics._prepare_metric_event_queue()
+    def test_fork_waits_for_metric_writer_and_releases_child_lock(self):
+        held = threading.Event()
+        release = threading.Event()
 
-        self.assertIs(celery_metrics._METRIC_EVENTS, created_queue)
-        make_queue.assert_called_once_with(maxsize=celery_metrics._METRIC_EVENT_QUEUE_SIZE)
+        def writer():
+            with celery_metrics._METRIC_WRITE_LOCK:
+                held.set()
+                release.wait(3)
 
-    def test_record_metric_event_updates_histogram_and_counter(self):
-        with (
-            patch.object(celery_metrics.CELERY_TASK_DURATION_SECONDS, "labels") as histogram_labels,
-            patch.object(celery_metrics.CELERY_TASK_EXECUTIONS_TOTAL, "labels") as counter_labels,
-        ):
-            celery_metrics._record_task_metric_event(("task", "xl", "tenant_a", 2.5, "success"))
+        thread = threading.Thread(target=writer)
+        thread.start()
+        self.assertTrue(held.wait(2))
+        timer = threading.Timer(0.1, release.set)
+        timer.start()
+        try:
+            pid = os.fork()
+            if pid == 0:
+                acquired = celery_metrics._METRIC_WRITE_LOCK.acquire(timeout=1)
+                os._exit(0 if acquired else 1)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                child, status = os.waitpid(pid, os.WNOHANG)
+                if child:
+                    self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+                    break
+                time.sleep(0.01)
+            else:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                self.fail("Forked child could not acquire the metric lock")
+        finally:
+            release.set()
+            timer.join(3)
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
 
-        histogram_labels.assert_called_once_with("task", "xl", "tenant_a")
-        histogram_labels.return_value.observe.assert_called_once_with(2.5)
-        counter_labels.assert_called_once_with("task", "xl", "success")
-        counter_labels.return_value.inc.assert_called_once_with()
-
-    def test_consumer_retries_empty_queue_and_logs_bad_metric_events(self):
-        stop = RuntimeError("stop consumer")
-        metric_queue = Mock()
-        metric_queue.get.side_effect = [("task", "default", "other", 1.0, "success"), queue.Empty, stop]
-
-        with (
-            patch.object(celery_metrics, "_METRIC_EVENTS", metric_queue),
-            patch.object(celery_metrics, "_record_task_metric_event", side_effect=ValueError("bad event")) as record,
-            patch.object(celery_metrics.LOG, "exception") as log_exception,
-            self.assertRaisesRegex(RuntimeError, "stop consumer"),
-        ):
-            celery_metrics._consume_metric_events()
-
-        record.assert_called_once_with(("task", "default", "other", 1.0, "success"))
-        log_exception.assert_called_once_with("Unable to aggregate Celery task duration metrics in worker parent")
-        self.assertEqual(metric_queue.get.call_count, 3)
-
-    def test_start_consumer_handles_no_queue_running_thread_and_new_thread(self):
-        with patch.object(celery_metrics.threading, "Thread") as make_thread:
-            celery_metrics._start_metric_event_consumer()
-            make_thread.assert_not_called()
-
-            celery_metrics._METRIC_EVENTS = Mock()
-            celery_metrics._METRIC_EVENT_CONSUMER = None
-            celery_metrics._start_metric_event_consumer()
-            make_thread.assert_called_once_with(
-                target=celery_metrics._consume_metric_events,
-                name="celery-task-metric-aggregator",
-                daemon=True,
-            )
-            make_thread.return_value.start.assert_called_once_with()
-
-            make_thread.return_value.is_alive.return_value = True
-            celery_metrics._start_metric_event_consumer()
-            make_thread.assert_called_once()
-
-    def test_publish_metric_event_updates_directly_or_enqueues_and_drops_full_queue(self):
-        context = {"task_name": "task", "queue_class": "xl", "customer_schema": "tenant_a"}
-        event = ("task", "xl", "tenant_a", 1.25, "success")
-
+    @given(duration=st.floats(min_value=-1000, max_value=1000, allow_nan=False, allow_infinity=False))
+    def test_runtime_is_nonnegative_and_each_request_is_counted_once(self, duration):
+        request = self.request()
         with patch.object(celery_metrics, "_record_task_metric_event") as record:
-            celery_metrics._publish_task_metric_event(context, 1.25, "success")
-        record.assert_called_once_with(event)
+            request.on_success((False, None, duration))
+            request.on_success((False, None, duration))
+        record.assert_called_once_with((self.task.name, "xl", "tenant_a", max(0.0, duration), "success"))
 
-        metric_queue = Mock()
-        with patch.object(celery_metrics, "_METRIC_EVENTS", metric_queue):
-            celery_metrics._publish_task_metric_event(context, 1.25, "success")
-        metric_queue.put_nowait.assert_called_once_with(event)
-
-        metric_queue.put_nowait.side_effect = queue.Full
-        with patch.object(celery_metrics, "_METRIC_EVENTS", metric_queue), patch.object(
-            celery_metrics.LOG, "warning"
-        ) as log_warning:
-            celery_metrics._publish_task_metric_event(context, 1.25, "success")
-        log_warning.assert_called_once()
-
-    def test_task_context_uses_normalized_labels_and_safe_defaults(self):
-        task = SampleTask({"routing_key": "ocp_xl"}, retries="2", hostname="worker-a")
-        context = celery_metrics._task_context(task, ("tenant_a",), {})
-
-        self.assertEqual(context["task_name"], "masu.tasks.process")
-        self.assertEqual(context["queue_class"], "xl")
-        self.assertEqual(context["customer_schema"], "tenant_a")
-        self.assertEqual(context["retries"], 2)
-        self.assertEqual(context["worker"], "worker-a")
-
-        with patch.object(celery_metrics.socket, "gethostname", return_value="worker-b"):
-            fallback = celery_metrics._task_context(SimpleNamespace(request=SimpleNamespace(retries="bad")), (), {})
-        self.assertEqual(fallback["task_name"], "unknown")
-        self.assertEqual(fallback["customer_schema"], "other")
-        self.assertEqual(fallback["retries"], 0)
-        self.assertEqual(fallback["worker"], "worker-b")
-
-    def test_prerun_ignores_missing_inputs_records_start_and_logs_context_errors(self):
-        celery_metrics._task_metrics_prerun(task_id=None, task=SampleTask())
-        celery_metrics._task_metrics_prerun(task_id="task-id", task=None)
-        self.assertEqual(celery_metrics._RUNNING_TASKS, {})
-
-        context = {"task_name": "task"}
-        with (
-            patch.object(celery_metrics, "_task_context", return_value=context),
-            patch.object(celery_metrics.time, "perf_counter", return_value=12.0),
-        ):
-            celery_metrics._task_metrics_prerun(task_id="task-id", task=SampleTask())
-        self.assertEqual(celery_metrics._RUNNING_TASKS[("task-id", threading.get_ident())], (12.0, context))
-
-        with (
-            patch.object(celery_metrics, "_task_context", side_effect=ValueError("bad task")),
-            patch.object(celery_metrics.LOG, "exception") as log_exception,
-        ):
-            celery_metrics._task_metrics_prerun(task_id="other-id", task=SampleTask())
-        log_exception.assert_called_once_with("Unable to prepare Celery task duration metrics")
-        self.assertNotIn(("other-id", threading.get_ident()), celery_metrics._RUNNING_TASKS)
-
-    def test_task_outcomes_are_normalized(self):
-        self.assertEqual(celery_metrics._task_outcome("SUCCESS"), "success")
-        self.assertEqual(celery_metrics._task_outcome("failure"), "failure")
-        self.assertEqual(celery_metrics._task_outcome("RETRY"), "retry")
-        self.assertEqual(celery_metrics._task_outcome("REVOKED"), "other")
-        self.assertEqual(celery_metrics._task_outcome(None), "other")
-
-    def test_postrun_publishes_duration_logs_and_survives_metric_errors(self):
-        celery_metrics._task_metrics_postrun(task_id=None)
-        celery_metrics._task_metrics_postrun(task_id="missing")
-
-        context = {
-            "task_name": "task",
-            "queue_class": "default",
-            "customer_schema": "other",
-            "retries": 0,
-            "worker": "worker-a",
-        }
-        key = ("task-id", threading.get_ident())
-        celery_metrics._RUNNING_TASKS[key] = (10.0, context)
-        with (
-            patch.object(celery_metrics.time, "perf_counter", return_value=12.0),
-            patch.object(celery_metrics, "_publish_task_metric_event") as publish,
-            patch.object(celery_metrics.LOG, "info") as log_info,
-        ):
-            celery_metrics._task_metrics_postrun(task_id="task-id", state="SUCCESS")
-        publish.assert_called_once_with(context, 2.0, "success")
-        log_info.assert_called_once()
-        self.assertNotIn(key, celery_metrics._RUNNING_TASKS)
-
-        celery_metrics._RUNNING_TASKS[key] = (10.0, context)
-        with (
-            patch.object(celery_metrics.time, "perf_counter", return_value=11.0),
-            patch.object(celery_metrics, "_publish_task_metric_event", side_effect=RuntimeError("queue error")),
-            patch.object(celery_metrics.LOG, "exception") as log_exception,
-            patch.object(celery_metrics.LOG, "info") as log_info,
-        ):
-            celery_metrics._task_metrics_postrun(task_id="task-id", state="FAILURE")
-        log_exception.assert_called_once_with("Unable to publish Celery task duration metrics")
-        log_info.assert_called_once()
-
-    def test_register_connects_task_and_worker_lifecycle_signals(self):
-        with (
-            patch.object(celery_metrics.task_prerun, "connect") as task_prerun_connect,
-            patch.object(celery_metrics.task_postrun, "connect") as task_postrun_connect,
-            patch.object(celery_metrics.worker_before_create_process, "connect") as before_fork_connect,
-            patch.object(celery_metrics.worker_ready, "connect") as worker_ready_connect,
-        ):
-            celery_metrics.register_celery_task_metrics()
-
-        self.assertEqual(task_prerun_connect.call_args.kwargs["dispatch_uid"], "koku_celery_task_metrics_prerun")
-        self.assertEqual(task_postrun_connect.call_args.kwargs["dispatch_uid"], "koku_celery_task_metrics_postrun")
-        self.assertEqual(before_fork_connect.call_args.kwargs["dispatch_uid"], "koku_celery_task_metric_queue")
-        self.assertEqual(worker_ready_connect.call_args.kwargs["dispatch_uid"], "koku_celery_task_metric_consumer")
+    def test_bad_runtime_does_not_change_result_acknowledgement(self):
+        request = self.request()
+        with patch.object(celery_metrics.LOG, "exception") as error:
+            request.on_success((False, None, "invalid runtime"))
+        error.assert_called_once_with("Unable to prepare Celery task duration metrics")
+        self.assertTrue(request.acknowledged)

@@ -18,7 +18,7 @@ from kombu.exceptions import OperationalError
 
 from .database import FKViolation
 from koku import sentry  # noqa: F401
-from koku.celery_metrics import register_celery_task_metrics
+from koku.celery_metrics import TaskMetricsRequest
 from koku.env import ENVIRONMENT
 from koku.probe_server import install_parent_heartbeat
 from koku.probe_server import parent_heartbeat_liveness_response
@@ -117,6 +117,8 @@ def register_report_check_beat(beat_schedule, *, onprem=False, schedule_report_c
 
 class LogErrorsTask(Task):  # pragma: no cover
     """Log Celery task exceptions."""
+
+    Request = TaskMetricsRequest
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
         """Log exceptions when a celery task fails."""
@@ -220,7 +222,6 @@ app = LoggingCelery(
     "koku", log="koku.log:TaskRootLogging", backend=settings.CELERY_RESULTS_URL, broker=settings.CELERY_BROKER_URL
 )
 app.config_from_object("django.conf:settings", namespace="CELERY")
-register_celery_task_metrics()
 app.steps["worker"].add(ParentHeartbeatStep)
 
 print("celery autodiscover tasks")
