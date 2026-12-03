@@ -18,7 +18,7 @@ paths.
 2. Name it as **enablement**: `cost-management.backend.<feature>` (never `disable-*` for rollout).
 3. Add a constant (and helper if multi-call-site) in [`koku/masu/processor/__init__.py`](../../koku/masu/processor/__init__.py).
 4. Gate with `is_feature_flag_enabled_by_schema(..., dev_fallback=True)`; keep the legacy path.
-5. In Unleash UI: flexibleRollout with **stickiness = `schema`** (or `source_uuid` for source-scoped flags).
+5. In Unleash UI: gradual rollout strategy with a **`schema IN [...]` constraint at 100% rollout** (stickiness `schema`; `source_uuid` for source-scoped flags). Never a percentage-based rollout — see the policy below.
 6. Tests: mock the flag at the **import site**; CI is not `development`, so `dev_fallback=True` stays OFF unless mocked.
 7. On-prem: add `ONPREM_FLAG_DEFAULTS` in [`koku/koku/feature_flags.py`](../../koku/koku/feature_flags.py) only if needed.
 
@@ -78,27 +78,43 @@ the test mocks the flag. Mock at the import location used by the code under test
 `ONPREM=True` uses `MockUnleashClient`. Set `ONPREM_FLAG_DEFAULTS` only when the
 on-prem default must differ from the generic fallback.
 
-## Unleash UI (backend) — stickiness gotcha
+## Unleash UI (backend) — permission-based rollout
 
 App context is usually `{"schema": schema}` (or `{"source_uuid": ...}`).
 
-For flexible/gradual rollout on schema-scoped backend flags:
+Rollout policy (team decision, 2026-12): **select tenants by an explicit schema
+list, never by rollout percentage.** A percentage-based gradual rollout picks
+tenants deterministically by hash, but anonymously — you cannot tell who runs
+the new path without digging through logs, which makes verification and
+incident response painful at our scale.
+
+For schema-scoped backend flags:
 
 1. Feature name: `cost-management.backend.<name>`
-2. Strategy: flexibleRollout (typical)
-3. **stickiness: `schema`** — not `default` / `userId`. Wrong stickiness → flag looks broken even at 100% rollout
-4. Optional constraint on context `schema` for selective orgs
-5. Enable in stage, then prod
+2. Strategy: flexibleRollout
+3. Constraint on context `schema`, operator `IN`, values = the orgs to enable
+4. **Rollout % always 100** — that is 100% of the schemas in the constraint
+5. **stickiness: `schema`** — not `default` / `userId`. Wrong stickiness → flag looks broken even at 100% rollout
+6. Enable in **stage at 100%** so test automation and QE exercise the new path deterministically
+7. Enable in **prod only after the card reaches the "Release to Prod Pending" column** (QE review window) — a pre-enabled prod flag goes live by itself with the next release
 
 ```json
 {
   "groupId": "cost-management.backend.my_feature_name",
   "rollout": "100",
-  "stickiness": "schema"
+  "stickiness": "schema",
+  "constraints": [
+    {"contextName": "schema", "operator": "IN", "values": ["org1234567"]}
+  ]
 }
 ```
 
-Source-scoped flags: use stickiness / constraints on `source_uuid`.
+Widen the rollout by adding schemas to the constraint values; open to everyone
+by dropping the constraint and keeping the rollout at 100. Source-scoped flags:
+constrain on `source_uuid` instead.
+
+To check what a single tenant evaluates, use the Unleash playground with
+context `schema=orgNNNNNNN`.
 
 Local context fields: [`dev/scripts/setup_unleash.py`](../../dev/scripts/setup_unleash.py).
 
@@ -109,8 +125,8 @@ UI Unleash setup differs (proxy client, context). Do not assume backend
 
 ## Lifecycle
 
-1. Create code + Unleash UI flag (correct stickiness)
-2. Roll out: OFF → selective schemas → stage → prod
+1. Create code + Unleash UI flag (permission-based, correct stickiness)
+2. Roll out: OFF → selective schemas → stage 100% → prod (only after the card reaches Release to Prod Pending)
 3. Keep legacy path ≥1 billing cycle after prod enablement
 4. Remove gate, legacy path, constant, on-prem default; archive Unleash feature
 

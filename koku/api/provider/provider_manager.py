@@ -30,6 +30,7 @@ from api.provider.models import Sources
 from api.utils import DateHelper
 from cost_models.models import CostModelMap
 from koku.cache import invalidate_sources_cache
+from koku.cache import sources_cache_triggers_enabled
 from koku.database import execute_delete_sql
 from masu.util.ocp.operator_versions import LATEST_OPERATOR_VERSION
 from reporting.provider.aws.models import AWSCostEntryBill
@@ -43,6 +44,20 @@ from reporting_common.states import ManifestStep
 
 DATE_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 LOG = logging.getLogger(__name__)
+# Provider fields that `bulk_source_details` turns into GET /sources/ output. A
+# save that touches none of them cannot change the list, so it does not have to
+# drop the tenant's cached responses.
+SOURCE_VISIBLE_PROVIDER_FIELDS = frozenset(
+    {
+        "active",
+        "paused",
+        "polling_timestamp",
+        "created_timestamp",
+        "additional_context",
+        "infrastructure",
+        "type",
+    }
+)
 
 
 class ProviderManagerError(Exception):
@@ -572,8 +587,20 @@ class ProviderManager:
 def provider_post_save_refresh_cache(*args, **kwargs):
     """Invalidate sources view cache after provider save."""
     provider: Provider = kwargs["instance"]
-    if customer := provider.customer:
-        invalidate_sources_cache(customer.schema_name)
+    if not (customer := provider.customer):
+        return
+    schema_name = customer.schema_name
+    update_fields = kwargs.get("update_fields")
+    if (
+        update_fields is not None
+        and not SOURCE_VISIBLE_PROVIDER_FIELDS.intersection(update_fields)
+        and sources_cache_triggers_enabled(schema_name)
+    ):
+        # Skipping the saves that change nothing the list shows belongs to the
+        # flagged behaviour. With the flag off this signal keeps invalidating
+        # on every save, the way it did before the triggers.
+        return
+    invalidate_sources_cache(schema_name, reason="provider-save")
 
 
 @receiver(post_delete, sender=Provider)

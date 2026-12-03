@@ -12,13 +12,17 @@ from django.core.cache import caches
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.db import connection
+from django.db import transaction
 from django.views.decorators.cache import cache_page
 from django_redis.cache import RedisCache
+from prometheus_client import Counter
 from redis import Redis
 
 from api.common import log_json
 from api.provider.models import Provider
 from koku.settings import CacheEnum
+from masu.processor import is_feature_flag_enabled_by_schema
+from masu.processor import SOURCES_CACHE_TRIGGERS_FLAG
 
 
 class KokuCacheError(Exception):
@@ -41,6 +45,10 @@ SOURCES_CACHE_PREFIX = "sources"
 TAG_MAPPING_PREFIX = "tag-mapping"
 OCP_ON_CLOUD_MATCHED_TAGS_PREFIX = "ocp-on-cloud-matched-tags"
 CACHE_GENERATION_PREFIX = "cache-generation"
+
+SOURCES_CACHE_INVALIDATION_COUNTER = Counter(
+    "sources_cache_invalidations", "Number of GET /sources/ cache invalidations", ["reason"]
+)
 
 
 def build_cache_generation_key(schema_name, cache_key_prefix):
@@ -114,10 +122,48 @@ def bump_cache_generation(schema_name, cache_key_prefix):
     return generation
 
 
-def invalidate_sources_cache(schema_name):
+def invalidate_sources_cache(schema_name, reason="source"):
     """Drop the cached GET /sources/ responses of a tenant."""
     if schema_name:
         bump_cache_generation(schema_name, SOURCES_CACHE_PREFIX)
+        SOURCES_CACHE_INVALIDATION_COUNTER.labels(reason=reason).inc()
+
+
+def sources_cache_triggers_enabled(schema_name):
+    """Whether the flagged sources cache triggers run for a tenant."""
+    return is_feature_flag_enabled_by_schema(schema_name, SOURCES_CACHE_TRIGGERS_FLAG, dev_fallback=True)
+
+
+def refresh_sources_cache_on_commit(schema_name, reason):
+    """Drop the cached GET /sources/ responses of a tenant once its transaction commits.
+
+    The triggers that react to ingestion and cost model changes run inside the
+    transaction that writes them, where a bump would be both premature and
+    wrong: a concurrent read could cache the pre-commit state under the new
+    generation, and a rollback would leave a bump without a change.
+
+    One logical change can reach this through many rows -- a cost model
+    attached to every source it maps, a delete cascading over manifests -- and
+    every one of them would drop the same responses and count as its own
+    invalidation. Only the first registration of a (schema, reason) pair
+    survives the transaction, so the metric counts changes rather than rows.
+    Django empties `run_on_commit` on a commit and on a rollback alike, which
+    is what keeps the pairs from leaking into the next transaction.
+    """
+    if not schema_name:
+        return
+
+    key = (schema_name, reason)
+    for callback in connection.run_on_commit:
+        if getattr(callback[1], "sources_cache_refresh", None) == key:
+            return
+
+    def refresh():
+        if sources_cache_triggers_enabled(schema_name):
+            invalidate_sources_cache(schema_name, reason=reason)
+
+    refresh.sources_cache_refresh = key
+    transaction.on_commit(refresh)
 
 
 def cache_page_for_tenant(timeout, *, cache_name, key_prefix):
