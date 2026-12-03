@@ -1,6 +1,8 @@
 """Prometheus metrics and structured duration logs for Celery task attempts."""
 import inspect
 import logging
+import multiprocessing
+import queue
 import socket
 import threading
 import time
@@ -9,6 +11,8 @@ from functools import lru_cache
 
 from celery.signals import task_postrun
 from celery.signals import task_prerun
+from celery.signals import worker_before_create_process
+from celery.signals import worker_ready
 
 from api.common import log_json
 from masu.prometheus_stats import CELERY_TASK_DURATION_SECONDS
@@ -18,6 +22,10 @@ LOG = logging.getLogger(__name__)
 
 _RUNNING_TASKS = {}
 _RUNNING_TASKS_LOCK = threading.Lock()
+_METRIC_EVENTS = None
+_METRIC_EVENTS_LOCK = threading.Lock()
+_METRIC_EVENT_CONSUMER = None
+_METRIC_EVENT_QUEUE_SIZE = 8192
 
 
 @lru_cache(maxsize=256)
@@ -96,8 +104,84 @@ def _customer_schema(schema, queue_class):
     return schema
 
 
+def _prepare_metric_event_queue(**_signal_kwargs):
+    """Create the child-to-parent queue before Celery forks a pool process."""
+    global _METRIC_EVENTS
+    if _METRIC_EVENTS is not None:
+        return
+
+    with _METRIC_EVENTS_LOCK:
+        if _METRIC_EVENTS is None:
+            _METRIC_EVENTS = multiprocessing.Queue(maxsize=_METRIC_EVENT_QUEUE_SIZE)
+
+
+def _record_task_metric_event(event):
+    """Update the task metrics from the worker parent process."""
+    task_name, queue_class, customer_schema, duration, outcome = event
+    CELERY_TASK_DURATION_SECONDS.labels(task_name, queue_class, customer_schema).observe(duration)
+    CELERY_TASK_EXECUTIONS_TOTAL.labels(task_name, queue_class, outcome).inc()
+
+
+def _consume_metric_events():
+    """Keep task metric writes in the long-lived worker parent, not recycled children."""
+    while True:
+        try:
+            event = _METRIC_EVENTS.get(timeout=1)
+        except queue.Empty:
+            continue
+
+        try:
+            _record_task_metric_event(event)
+        except Exception:
+            LOG.exception("Unable to aggregate Celery task duration metrics in worker parent")
+
+
+def _start_metric_event_consumer(**_signal_kwargs):
+    """Start the parent consumer after the prefork pool is running."""
+    global _METRIC_EVENT_CONSUMER
+    if _METRIC_EVENTS is None:
+        return
+
+    with _METRIC_EVENTS_LOCK:
+        if _METRIC_EVENT_CONSUMER is not None and _METRIC_EVENT_CONSUMER.is_alive():
+            return
+
+        _METRIC_EVENT_CONSUMER = threading.Thread(
+            target=_consume_metric_events,
+            name="celery-task-metric-aggregator",
+            daemon=True,
+        )
+        _METRIC_EVENT_CONSUMER.start()
+
+
+def _publish_task_metric_event(context, duration, outcome):
+    """Queue a child result for aggregation in the worker parent."""
+    event = (
+        context["task_name"],
+        context["queue_class"],
+        context["customer_schema"],
+        duration,
+        outcome,
+    )
+    if _METRIC_EVENTS is None:
+        _record_task_metric_event(event)
+        return
+
+    try:
+        _METRIC_EVENTS.put_nowait(event)
+    except queue.Full:
+        LOG.warning(
+            log_json(
+                msg="Dropped Celery task metric event because the parent queue is full",
+                task_name=context["task_name"],
+                queue_class=context["queue_class"],
+                customer_schema=context["customer_schema"],
+            )
+        )
+
+
 def _task_context(task, args, kwargs):
-    """Build only bounded or opaque metric labels and log fields."""
+    """Build metric labels and log fields for one task attempt."""
     request = getattr(task, "request", None)
     task_name = str(getattr(task, "name", None) or "unknown")
     queue_class = _queue_class(task)
@@ -161,26 +245,24 @@ def _task_metrics_postrun(sender=None, task_id=None, task=None, state=None, **_s
     outcome = _task_outcome(state)
 
     try:
-        CELERY_TASK_DURATION_SECONDS.labels(
-            context["task_name"], context["queue_class"], context["customer_schema"]
-        ).observe(duration)
-        CELERY_TASK_EXECUTIONS_TOTAL.labels(context["task_name"], context["queue_class"], outcome).inc()
-        LOG.info(
-            log_json(
-                msg="Celery task attempt finished",
-                task_id=str(task_id),
-                task_name=context["task_name"],
-                queue_class=context["queue_class"],
-                customer_schema=context["customer_schema"],
-                duration_seconds=duration,
-                outcome=outcome,
-                retries=context["retries"],
-                worker=context["worker"],
-            )
-        )
+        _publish_task_metric_event(context, duration, outcome)
     except Exception:
         # Telemetry failures must not change the result of a completed task.
-        LOG.exception("Unable to record Celery task duration metrics")
+        LOG.exception("Unable to publish Celery task duration metrics")
+
+    LOG.info(
+        log_json(
+            msg="Celery task attempt finished",
+            task_id=str(task_id),
+            task_name=context["task_name"],
+            queue_class=context["queue_class"],
+            customer_schema=context["customer_schema"],
+            duration_seconds=duration,
+            outcome=outcome,
+            retries=context["retries"],
+            worker=context["worker"],
+        )
+    )
 
 
 def register_celery_task_metrics():
@@ -194,4 +276,14 @@ def register_celery_task_metrics():
         _task_metrics_postrun,
         weak=False,
         dispatch_uid="koku_celery_task_metrics_postrun",
+    )
+    worker_before_create_process.connect(
+        _prepare_metric_event_queue,
+        weak=False,
+        dispatch_uid="koku_celery_task_metric_queue",
+    )
+    worker_ready.connect(
+        _start_metric_event_consumer,
+        weak=False,
+        dispatch_uid="koku_celery_task_metric_consumer",
     )

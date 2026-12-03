@@ -1167,16 +1167,19 @@ are in [prometheus_stats.py](../../koku/masu/prometheus_stats.py).
   general queues.
 
 Task IDs stay out of metric labels. Each completion emits a structured log entry with the task ID, duration,
-outcome, retry count, worker, queue class, and customer schema for Kibana investigation. Each worker child
-process writes the histogram and execution counter to Prometheus multiprocess files. The probe server's
-[`/metrics` handler](../../koku/koku/probe_server.py) merges the files from the multiprocess worker
-registry on every scrape. Celery child recycling does not remove files for dead children; the worker pod's
-`/tmp` is cleared when the pod restarts. The shared duration histogram avoids a second copy of the bucket
-series for customer views, but it does not stop per-child file accumulation. The
-[`mark_process_dead` call](../../koku/gunicorn_conf.py) is for Gunicorn children and does not clean
-histogram or counter files; deleting those files would make the aggregated values drop. Measure file growth
-and scrape latency on long-lived workers before changing the task recycling limit or bucket boundaries. For a
-production `/tmp` snapshot (with `pods/exec` access):
+outcome, retry count, worker, queue class, and customer schema for Kibana investigation. Celery children send
+the metric event to a bounded in-memory queue; a consumer in the long-lived worker parent updates the
+histogram and execution counter. This keeps these task metrics in the parent's multiprocess files instead of
+creating histogram and counter files for every recycled child. If the queue fills, the metric event is dropped
+and logged while task processing continues.
+
+The probe server's [`/metrics` handler](../../koku/koku/probe_server.py) merges multiprocess files on every
+scrape. The parent histogram and counter files remain between scrapes because they hold cumulative values for
+the next scrape; the worker pod's `/tmp` is cleared when the pod is replaced. Other metrics written directly
+by child processes still follow the existing per-process file lifecycle. The
+[`mark_process_dead` call](../../koku/gunicorn_conf.py) is for Gunicorn children and only cleans live-gauge
+files; deleting histogram or counter files would make the aggregated values drop. For a production `/tmp`
+snapshot (with `pods/exec` access):
 
 ```sh
 oc --context=prod -n hccm-prod exec deploy/koku-clowder-worker-download -- sh -c 'ls /tmp/*.db | wc -l; du -sh /tmp'
