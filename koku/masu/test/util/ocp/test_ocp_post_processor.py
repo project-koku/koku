@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pandas as pd
 from dateutil.parser import ParserError
+from django.conf import settings
 
 from masu.test import MasuTestCase
 from masu.util.ocp.ocp_post_processor import get_gpu_max_slices
@@ -196,7 +197,9 @@ class TestOCPPostProcessor(MasuTestCase):
                 self.assertTrue((second_day["node_capacity_cpu_cores"] == capacity).any(bool_only=True))
 
                 # assert that the new_required_cols have been added:
-                self.assertEqual(first_day["node_role"].dtype, pd.StringDtype(storage="pyarrow"))
+                self.assertEqual(
+                    first_day["node_role"].dtype, pd.StringDtype(storage="python" if settings.ONPREM else "pyarrow")
+                )
 
             elif report_type == "storage_usage":
                 self.assertTrue(
@@ -218,7 +221,10 @@ class TestOCPPostProcessor(MasuTestCase):
                 self.assertTrue((first_day["node"] == node).any(bool_only=True))
                 self.assertTrue((first_day["csi_driver"] == csi_driver).any(bool_only=True))
                 # assert that the new_required_cols have been added:
-                self.assertEqual(first_day["csi_volume_handle"].dtype, pd.StringDtype(storage="pyarrow"))
+                self.assertEqual(
+                    first_day["csi_volume_handle"].dtype,
+                    pd.StringDtype(storage="python" if settings.ONPREM else "pyarrow"),
+                )
 
             elif report_type == "node_labels":
                 self.assertTrue((first_day["node"] == node).any(bool_only=True))
