@@ -294,7 +294,7 @@ class TestCostUsageReportStatus(MasuTestCase):
             "queue_name": "q",
             "keep_highest_manifest_id": True,
         }
-        for manifest_id in (2, 10, 2, "9", 11, "3"):
+        for manifest_id in (2, 10, 2, "9", 11, "11", "3"):
             row = DelayedCeleryTasks.create_or_reset_timeout(task_kwargs={"manifest_id": manifest_id}, **kwargs)
         row.refresh_from_db()
         self.assertEqual(row.task_kwargs["manifest_id"], 11)

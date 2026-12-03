@@ -270,13 +270,13 @@ class DelayedCeleryTasks(models.Model):
 
     @staticmethod
     def _highest_manifest_id(existing_manifest_id, new_manifest_id):
-        """Return the newer of two manifest ids; an id that is not numeric lets the new one win."""
+        """Return the higher of two manifest ids; an id that is not numeric lets the new one win."""
         if existing_manifest_id is None:
             return new_manifest_id
         if new_manifest_id is None:
             return existing_manifest_id
         try:
-            return existing_manifest_id if int(existing_manifest_id) > int(new_manifest_id) else new_manifest_id
+            return existing_manifest_id if int(existing_manifest_id) >= int(new_manifest_id) else new_manifest_id
         except (TypeError, ValueError):
             return new_manifest_id
 
