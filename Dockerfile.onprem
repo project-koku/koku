@@ -104,12 +104,17 @@ RUN microdnf -y --setopt=tsflags=nodocs --setopt=install_weak_deps=0 install \
         /tmp/koku-prefetched-wheels/charset_normalizer-*.whl
 
 # Keep the expensive numerical wheels in their own layer for local retries.
+# The lock export includes all transitive dependencies. Exclude the packages
+# already built above and disable dependency resolution so pip cannot rebuild
+# them from the source archives whose hashes appear in the export.
 RUN . /prefetch/prefetch.env && \
     export CARGO_HOME=/tmp/koku-cargo-home CARGO_BUILD_JOBS=4 && \
     unset PIP_NO_CACHE_DIR && \
     export PIP_FIND_LINKS="${PIP_FIND_LINKS} /tmp/koku-prefetched-wheels" && \
+    grep -Ev '^(numpy|scipy|django-prometheus|charset-normalizer)==' requirements-onprem.txt > /tmp/runtime-build-requirements.txt && \
     PKG_CONFIG_PATH=/usr/lib/pkgconfig \
-        ${APP_ROOT}/.venv/bin/pip install --require-hashes -r requirements-onprem.txt && \
+        ${APP_ROOT}/.venv/bin/pip install --no-deps --require-hashes -r /tmp/runtime-build-requirements.txt && \
+    ${APP_ROOT}/.venv/bin/pip check && \
     microdnf -y clean all --enablerepo='*'
 
 FROM base AS final
