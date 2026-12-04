@@ -1,6 +1,6 @@
-# Python 3.12 build pins for python-dateutil and the Django-Prometheus prebuild.
-# Dockerfile.onprem overrides Django-Prometheus's upstream setuptools <72 cap
-# in a separate build environment using this manifest.
+# Python 3.12 build pins for python-dateutil and the setuptools backend prebuilds.
+# Dockerfile.onprem overrides the upstream setuptools caps of Django-Prometheus
+# and charset-normalizer in a separate build environment using this manifest.
 # See requirements-build.txt for regeneration instructions.
 --index-url https://pypi.python.org/simple
 
