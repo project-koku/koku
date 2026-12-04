@@ -366,10 +366,10 @@ def defer_busy_openshift_on_cloud(
     Uses one row per (OpenShift source, cloud source, billing month) — the same identity
     the run lock uses — so any number of queued copies of one summary become a single
     successor whose date range covers all of their windows and whose manifest_id is the
-    latest one seen. The deadline never moves later (``keep_earlier_deadline``), so a
-    stream of requeued copies cannot postpone that successor. The row is always stored,
-    also when task delays are disabled: firing it at once would only meet the same busy
-    lock again.
+    highest one seen, whatever order the copies arrive in. The deadline never moves later
+    (``keep_earlier_deadline``), so a stream of requeued copies cannot postpone that
+    successor. The row is always stored, also when task delays are disabled: firing it at
+    once would only meet the same busy lock again.
     """
     for month_start, month_end in DateHelper().list_month_tuples(to_date(start_date), to_date(end_date)):
         task_kwargs = {
@@ -392,6 +392,7 @@ def defer_busy_openshift_on_cloud(
             merge_date_range=True,
             keep_earlier_deadline=True,
             work_key=str(infrastructure_provider_uuid),
+            keep_highest_manifest_id=True,
         )
 
 

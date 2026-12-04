@@ -293,12 +293,21 @@ class DeferBusyOpenshiftOnCloudTest(MasuTestCase):
         self.assertEqual(first.task_args[2], str(self.aws_provider_uuid))
         self.assertEqual(second.task_args[2], other_cloud)
 
-    def test_latest_manifest_wins_on_the_row(self):
+    def test_newest_manifest_wins_on_the_row(self):
         """A newer manifest deferred into a pending row replaces the older payload."""
         self._defer("2026-06-01", "2026-06-10", manifest_id="1")
         self._defer("2026-06-05", "2026-06-12", manifest_id="2")
         row = self._rows().get(metadata__billing_month="2026-06-01")
         self.assertEqual(row.task_kwargs["manifest_id"], "2")
+        self.assertEqual((row.task_kwargs["start_date"], row.task_kwargs["end_date"]), ("2026-06-01", "2026-06-12"))
+
+    def test_older_manifest_arriving_late_does_not_replace_a_newer_one(self):
+        """A delayed or redelivered copy landing after a newer one keeps the newer manifest on the row."""
+        self._defer("2026-06-01", "2026-06-10", manifest_id="12")
+        self._defer("2026-06-05", "2026-06-12", manifest_id="99")
+        self._defer("2026-06-03", "2026-06-04", manifest_id="12")
+        row = self._rows().get(metadata__billing_month="2026-06-01")
+        self.assertEqual(row.task_kwargs["manifest_id"], "99")
         self.assertEqual((row.task_kwargs["start_date"], row.task_kwargs["end_date"]), ("2026-06-01", "2026-06-12"))
 
     @patch("masu.processor.tasks.is_celery_task_delay_disabled", return_value=True)
