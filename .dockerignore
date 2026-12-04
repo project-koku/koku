@@ -5,6 +5,7 @@
 !Pipfile
 !Pipfile.lock
 !requirements-onprem.txt
+!requirements-build-1.txt
 !requirements-build-2.txt
 !librdkafka/
 !librdkafka/**

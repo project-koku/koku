@@ -56,16 +56,19 @@ WORKDIR ${APP_ROOT}
 
 # Install the complete default category from the Pipfile.lock export, using only
 # Hermeto-prefetched source archives and build dependencies.
-COPY requirements-onprem.txt requirements-build-2.txt ./
+COPY requirements-onprem.txt requirements-build-1.txt requirements-build-2.txt ./
 # Keep Cargo's config writable while using its Hermeto-prefetched source directory.
 # Prebuild NumPy and SciPy once from their hash-locked Hermeto sources. The
 # Statsmodels build environment also needs SciPy, so expose these local wheels
 # to avoid compiling the same native packages again.
 # Limit SciPy's Ninja jobs to fit the Konflux build container and show
 # compiler progress in the build log.
-# Prebuild Django-Prometheus in a separate environment with modern setuptools,
-# overriding its upstream <72 build cap only for this package. Keep these build
-# tools out of the runtime virtualenv and reuse the source-built wheel below.
+# Build SciPy without Pythran, using its Python/Cython fallbacks. Its declared
+# build requirements include Pythran unconditionally, so provision the other
+# hash-locked backends explicitly and disable build isolation for SciPy only.
+# Prebuild Django-Prometheus and charset-normalizer with modern setuptools,
+# overriding their upstream build caps in a separate backend environment.
+# Keep the build tools out of the runtime virtualenv and reuse the local wheels.
 RUN microdnf -y --setopt=tsflags=nodocs --setopt=install_weak_deps=0 install \
         autoconf automake cmake gcc gcc-gfortran libffi-devel libzstd-devel lz4-devel ninja-build openblas-devel \
         openssl-devel pkgconf-pkg-config postgresql-devel rust-toolset && \
@@ -76,23 +79,35 @@ RUN microdnf -y --setopt=tsflags=nodocs --setopt=install_weak_deps=0 install \
     unset PIP_NO_CACHE_DIR && \
     grep '^numpy==' requirements-onprem.txt > /tmp/numpy-build-requirements.txt && \
     grep '^scipy==' requirements-onprem.txt > /tmp/scipy-build-requirements.txt && \
-    sed -i 's/$/ --config-settings=compile-args=-j4/' /tmp/scipy-build-requirements.txt && \
+    sed -i 's/$/ --config-settings=setup-args=-Duse-pythran=false --config-settings=compile-args=-j4/' /tmp/scipy-build-requirements.txt && \
     mkdir -p /tmp/koku-prefetched-wheels && \
     export PIP_FIND_LINKS="${PIP_FIND_LINKS} /tmp/koku-prefetched-wheels" && \
-    python3.12 -m venv /tmp/koku-prometheus-build && \
-    /tmp/koku-prometheus-build/bin/pip install --require-hashes -r requirements-build-2.txt && \
-    grep '^django-prometheus==' requirements-onprem.txt > /tmp/django-prometheus-build-requirements.txt && \
-    /tmp/koku-prometheus-build/bin/pip wheel --no-build-isolation --require-hashes --no-deps \
-        --wheel-dir /tmp/koku-prefetched-wheels -r /tmp/django-prometheus-build-requirements.txt && \
-    rm -rf /tmp/koku-prometheus-build && \
+    python3.12 -m venv /tmp/koku-setuptools-build && \
+    /tmp/koku-setuptools-build/bin/pip install --require-hashes -r requirements-build-2.txt && \
+    grep -E '^(django-prometheus|charset-normalizer)==' requirements-onprem.txt > /tmp/setuptools-build-requirements.txt && \
+    /tmp/koku-setuptools-build/bin/pip wheel --no-build-isolation --require-hashes --no-deps \
+        --wheel-dir /tmp/koku-prefetched-wheels -r /tmp/setuptools-build-requirements.txt && \
+    rm -rf /tmp/koku-setuptools-build && \
     ${APP_ROOT}/.venv/bin/pip wheel --require-hashes --no-deps \
         --wheel-dir /tmp/koku-prefetched-wheels -r /tmp/numpy-build-requirements.txt && \
-    ${APP_ROOT}/.venv/bin/pip --verbose wheel --require-hashes --no-deps \
+    python3.12 -m venv /tmp/koku-scipy-build && \
+    /tmp/koku-scipy-build/bin/pip install --require-hashes -r requirements-build-1.txt && \
+    /tmp/koku-scipy-build/bin/pip install --no-index --no-deps /tmp/koku-prefetched-wheels/numpy-*.whl && \
+    PATH="/tmp/koku-scipy-build/bin:$PATH" \
+        /tmp/koku-scipy-build/bin/pip --verbose wheel --no-build-isolation --require-hashes --no-deps \
         --wheel-dir /tmp/koku-prefetched-wheels -r /tmp/scipy-build-requirements.txt && \
+    rm -rf /tmp/koku-scipy-build && \
     ${APP_ROOT}/.venv/bin/pip install --no-index --no-deps \
         /tmp/koku-prefetched-wheels/numpy-*.whl \
         /tmp/koku-prefetched-wheels/scipy-*.whl \
-        /tmp/koku-prefetched-wheels/django_prometheus-*.whl && \
+        /tmp/koku-prefetched-wheels/django_prometheus-*.whl \
+        /tmp/koku-prefetched-wheels/charset_normalizer-*.whl
+
+# Keep the expensive numerical wheels in their own layer for local retries.
+RUN . /prefetch/prefetch.env && \
+    export CARGO_HOME=/tmp/koku-cargo-home CARGO_BUILD_JOBS=4 && \
+    unset PIP_NO_CACHE_DIR && \
+    export PIP_FIND_LINKS="${PIP_FIND_LINKS} /tmp/koku-prefetched-wheels" && \
     PKG_CONFIG_PATH=/usr/lib/pkgconfig \
         ${APP_ROOT}/.venv/bin/pip install --require-hashes -r requirements-onprem.txt && \
     microdnf -y clean all --enablerepo='*'

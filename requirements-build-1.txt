@@ -1,4 +1,5 @@
-# Additional Python 3.12 build pins for Hermeto and Snyk.
+# Python 3.12 build pins for Hermeto and Snyk, also installed into the
+# dedicated SciPy build environment by Dockerfile.onprem (without Pythran).
 # See requirements-build.txt for regeneration instructions.
 --index-url https://pypi.python.org/simple
 
@@ -70,6 +71,10 @@ packaging==26.3 ; python_version >= "3.9" \
     #   setuptools-scm
     #   vcs-versioning
     #   wheel
+pybind11==3.0.4 \
+    --hash=sha256:3286b59c8a774b9ee650169302dd5a4eedc30a8617905a0560dd8ee44775130c \
+    --hash=sha256:961720ee652da51d531b7b2451a6bd2bc042b0106e6d9baa48ecb7d58034ce63
+    # via scipy
 pyproject-metadata==0.12.1 \
     --hash=sha256:8809a4df6fe08279b39a8890669506ed3158e0617855ac9aff098fcbe772ae4c \
     --hash=sha256:f7162d580a96386a8eb096da06215f981f547d1490f03055ef99e323bc2da427
