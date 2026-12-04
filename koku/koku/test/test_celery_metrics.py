@@ -1,18 +1,27 @@
 """Exercise real Celery request callbacks and task metric attribution."""
 import gc
+import json
 import os
+import re
 import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
 import threading
 import time
 import weakref
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import patch
 
+import yaml
 from billiard.einfo import ExceptionInfo
 from billiard.exceptions import TimeLimitExceeded
 from billiard.exceptions import WorkerLostError
 from celery import Celery
+from celery.app.trace import trace_task
 from celery.exceptions import Ignore
 from celery.exceptions import Reject
 from celery.exceptions import Retry
@@ -24,9 +33,11 @@ from kombu import Message
 from prometheus_client import CollectorRegistry
 from prometheus_client import Counter
 from prometheus_client import Histogram
+from prometheus_client import values
 from prometheus_client.values import MutexValue
 
 from koku import celery_metrics
+from masu import prometheus_stats
 
 
 class SampleTask:
@@ -319,3 +330,146 @@ class CeleryTaskMetricsTest(SimpleTestCase):
             request.on_success((False,))
         callback.assert_called_once_with(request, (False,))
         self.assertNotIn("on_success", request.__dict__)
+
+    def test_real_trace_failure_and_retry_without_runtime_are_recorded(self):
+        for error, outcome in ((ValueError("task failed"), "failure"), (Retry("try again"), "retry")):
+            with self.subTest(outcome=outcome):
+
+                def run(schema=None):
+                    raise error
+
+                self.task = self.app.task(name=f"metrics.trace_{outcome}", acks_late=True)(run)._get_current_object()
+                request = self.request()
+                traced = trace_task(
+                    self.task,
+                    f"trace-{outcome}",
+                    ("tenant_a",),
+                    {},
+                    request={"id": f"trace-{outcome}", "retries": 0},
+                    app=self.app,
+                )
+                self.assertIsNone(traced.runtime)
+                self.assertIsNotNone(traced.info)
+                with patch.object(celery_metrics.LOG, "info") as log:
+                    request.on_success((True, traced.retval, traced.runtime))
+                self.assert_attempt(outcome)
+                log.assert_called_once()
+                self.assertEqual(log.call_args.args[0]["outcome"], outcome)
+                self.assertGreaterEqual(log.call_args.args[0]["duration_seconds"], 2)
+                self.assertTrue(request.acknowledged)
+
+    def test_parent_series_are_not_reset_into_child_metric_files(self):
+        script = textwrap.dedent(
+            """\
+            import json
+            import os
+            from pathlib import Path
+            from prometheus_client import generate_latest
+            from prometheus_client.mmap_dict import MmapedDict
+            from masu import prometheus_stats as stats
+
+            root = Path(os.environ['PROMETHEUS_MULTIPROC_DIR'])
+            labels = ('test-task', 'xl', 'tenant_a')
+            stats.GET_REPORT_ATTEMPTS_COUNTER.labels('test').inc()
+            stats.RTU_POPULATE_DURATION.labels('test').observe(.5)
+            stats.CELERY_TASK_DURATION_SECONDS.labels(*labels).observe(100)
+            stats.CELERY_TASK_EXECUTIONS_TOTAL.labels('test-task', 'xl', 'success').inc()
+            parent_files = set(root.glob('*.db'))
+            for unused in range(3):
+                pid = os.fork()
+                if pid == 0:
+                    stats.GET_REPORT_ATTEMPTS_COUNTER.labels('test').inc()
+                    stats.RTU_POPULATE_DURATION.labels('test').observe(.5)
+                    os._exit(0)
+                waited, status = os.waitpid(pid, 0)
+                assert os.waitstatus_to_exitcode(status) == 0, status
+                for kind in ('counter', 'histogram'):
+                    path = root / f'{kind}_{pid}.db'
+                    keys = [json.loads(key)[0] for key, value, timestamp, offset
+                            in MmapedDict.read_all_values_from_file(str(path))]
+                    assert keys, path
+                    assert not any(key.startswith('koku_celery_task_') for key in keys), keys
+
+            # Adding keys in both groups afterwards catches overlapping mmap files.
+            stats.GET_REPORT_ATTEMPTS_COUNTER.labels('after').inc()
+            stats.CELERY_TASK_DURATION_SECONDS.labels(*labels).observe(601)
+            stats.CELERY_TASK_EXECUTIONS_TOTAL.labels('test-task', 'xl', 'success').inc()
+            assert {root / f'{kind}_{-os.getpid()}.db' for kind in ('counter', 'histogram')} <= parent_files
+            assert set(root.glob('*_-*.db')) <= parent_files
+            registry = stats.WORKER_REGISTRY
+            histogram_labels = dict(zip(('task_name', 'queue_class', 'customer_schema'), labels))
+            assert registry.get_sample_value('koku_celery_task_duration_seconds_count', histogram_labels) == 2
+            assert registry.get_sample_value('koku_celery_task_duration_seconds_sum', histogram_labels) == 701
+            assert registry.get_sample_value('koku_celery_task_duration_seconds_bucket',
+                                             dict(histogram_labels, le='600.0')) == 1
+            assert registry.get_sample_value('koku_celery_task_executions_total',
+                   {'task_name':'test-task', 'queue_class':'xl', 'outcome':'success'}) == 2
+            assert registry.get_sample_value('get_report_files_attempts_count_total', {'provider_type':'test'}) == 4
+            assert registry.get_sample_value('get_report_files_attempts_count_total', {'provider_type':'after'}) == 1
+            assert registry.get_sample_value('rtu_populate_duration_seconds_count', {'provider_type':'test'}) == 4
+            print(generate_latest(registry).decode())
+        """
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(
+                os.environ, PROMETHEUS_MULTIPROC_DIR=directory, PYTHONPATH=str(Path(__file__).resolve().parents[2])
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", script], env=env, cwd=directory, capture_output=True, text=True, timeout=30
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('le="600.0"', result.stdout)
+
+    def test_parent_metric_types_preserve_exported_histogram_and_counter(self):
+        registry = CollectorRegistry()
+        default_value_class = values.ValueClass
+        with patch.object(prometheus_stats, "_PARENT_VALUE_CLASS", MutexValue):
+            histogram = prometheus_stats._ParentHistogram(
+                "parent_duration_seconds", "test", ["task"], buckets=(600,), registry=registry
+            )
+            counter = prometheus_stats._ParentCounter("parent_attempts_total", "test", ["task"], registry=registry)
+            histogram.labels("task").observe(100)
+            histogram.labels("task").observe(601)
+            counter.labels("task").inc(2)
+            self.assertEqual(registry.get_sample_value("parent_duration_seconds_count", {"task": "task"}), 2)
+            self.assertEqual(registry.get_sample_value("parent_duration_seconds_sum", {"task": "task"}), 701)
+            self.assertEqual(
+                registry.get_sample_value("parent_duration_seconds_bucket", {"task": "task", "le": "600.0"}), 1
+            )
+            self.assertEqual(registry.get_sample_value("parent_attempts_total", {"task": "task"}), 2)
+        self.assertIs(values.ValueClass, default_value_class)
+
+    def test_long_attempt_query_matches_exported_buckets(self):
+        path = Path(__file__).resolve().parents[3] / "dashboards/grafana-dashboard-insights-hccm.configmap.yaml"
+        document = yaml.safe_load(path.read_text())
+        dashboard = json.loads(document["data"]["hccm.json"])
+        panel = next(
+            panel for panel in dashboard["panels"] if panel.get("title") == "Long task attempts (>10 minutes)"
+        )
+        selected_bounds = re.findall(r'le="([^"]+)"', panel["targets"][0]["expr"])
+        with patch.object(prometheus_stats, "_PARENT_VALUE_CLASS", MutexValue):
+            histogram = prometheus_stats._ParentHistogram(
+                "query_duration_seconds", "test", buckets=(600,), registry=None
+            )
+            histogram.observe(100)
+            histogram.observe(601)
+            exported = {
+                sample.labels["le"]: sample.value
+                for metric in histogram.collect()
+                for sample in metric.samples
+                if sample.name.endswith("_bucket")
+            }
+        self.assertEqual(selected_bounds[0], "+Inf")
+        self.assertEqual(len(selected_bounds), 2)
+        self.assertEqual(exported[selected_bounds[0]] - exported[selected_bounds[1]], 1)
+
+    def test_missing_runtime_without_acceptance_does_not_invent_duration(self):
+        request = self.request(accepted=False)
+        with (
+            patch.object(celery_metrics, "_record_task_metric_event") as record,
+            patch.object(celery_metrics.LOG, "info") as log,
+        ):
+            request.on_success((True, self.error_info(ValueError("not started")), None))
+        record.assert_not_called()
+        log.assert_not_called()
+        self.assertTrue(request.acknowledged)

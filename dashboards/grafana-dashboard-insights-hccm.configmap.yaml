@@ -7514,7 +7514,7 @@ data:
                 "type": "prometheus",
                 "uid": "${Datasource}"
               },
-              "expr": "sum by (task_name, queue_class) (increase(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\", le=\"+Inf\"}[5m])) - sum by (task_name, queue_class) (increase(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\", le=\"600\"}[5m]))",
+              "expr": "sum by (task_name, queue_class) (increase(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\", le=\"+Inf\"}[5m])) - sum by (task_name, queue_class) (increase(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\", le=\"600.0\"}[5m]))",
               "legendFormat": "{{task_name}} / {{queue_class}}",
               "refId": "A"
             }

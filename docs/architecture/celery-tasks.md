@@ -1176,8 +1176,9 @@ the request wraps that final bound callback during initialization and preserves 
 retry, and failure handling even if telemetry raises. The instance callback wrapper is removed when the
 attempt completes so finished requests can be reclaimed without a cyclic garbage collection pass.
 
-Completed child results supply their execution runtime. Worker loss and hard timeouts without a child result
-use monotonic elapsed time since pool acceptance, including any delay before the parent detects the failure.
+Successful child results supply their execution runtime. Celery failures and retries can omit the runtime;
+those attempts, worker loss, and hard timeouts use monotonic elapsed time since pool acceptance, including
+any delay before the parent detects the failure.
 Duplicate callback notifications are counted once per request. Attempts that never reach pool acceptance
 and direct/eager execution do not produce these pool metrics. Terminating the entire worker pod before a
 callback or scrape can still lose observations.
@@ -1185,7 +1186,10 @@ callback or scrape can still lose observations.
 Async prefork callbacks execute on the parent event loop. For the threaded pool fallback, a lock around
 metric updates and `os.register_at_fork` handlers ensure a fork waits for those updates to finish; the lock
 is released in both parent and child. The parent alone writes these task metrics, avoiding a new pair of
-histogram and counter files for every recycled child.
+histogram and counter files for every recycled child. Both task metrics bind an isolated value group when
+labels are first used. Its `histogram_-<pid>.db` and `counter_-<pid>.db` files use negative identifiers to avoid
+sharing mmap writers with existing positive-PID files. Ordinary child metric updates cannot reset inherited
+task series into child files; the multiprocess collector merges the two groups normally.
 
 The probe server's [`/metrics` handler](../../koku/koku/probe_server.py) merges multiprocess files on every
 scrape. The parent histogram and counter files remain between scrapes because they hold cumulative values for

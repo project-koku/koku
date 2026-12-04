@@ -172,6 +172,10 @@ class TaskMetricsRequest(Request):
         return callback_result
 
     def _record_attempt(self, duration, outcome):
+        if duration is None:
+            if self._metrics_started is None:
+                return
+            duration = monotonic() - self._metrics_started
         with _METRIC_WRITE_LOCK:
             if self._metrics_recorded:
                 return
