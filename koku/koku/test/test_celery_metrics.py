@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import yaml
 from billiard.einfo import ExceptionInfo
+from billiard.exceptions import SoftTimeLimitExceeded
 from billiard.exceptions import TimeLimitExceeded
 from billiard.exceptions import WorkerLostError
 from celery import Celery
@@ -331,14 +332,22 @@ class CeleryTaskMetricsTest(SimpleTestCase):
         callback.assert_called_once_with(request, (False,))
         self.assertNotIn("on_success", request.__dict__)
 
-    def test_real_trace_failure_and_retry_without_runtime_are_recorded(self):
-        for error, outcome in ((ValueError("task failed"), "failure"), (Retry("try again"), "retry")):
-            with self.subTest(outcome=outcome):
+    def test_real_trace_outcomes_without_runtime_are_recorded(self):
+        for error, outcome in (
+            (ValueError("task failed"), "failure"),
+            (Retry("try again"), "retry"),
+            (Ignore(), "other"),
+            (Reject("reject"), "other"),
+            (SoftTimeLimitExceeded(), "failure"),
+        ):
+            with self.subTest(error=type(error).__name__, outcome=outcome):
 
                 def run(schema=None):
                     raise error
 
-                self.task = self.app.task(name=f"metrics.trace_{outcome}", acks_late=True)(run)._get_current_object()
+                self.task = self.app.task(name=f"metrics.trace_{type(error).__name__}", acks_late=True)(
+                    run
+                )._get_current_object()
                 request = self.request()
                 traced = trace_task(
                     self.task,
@@ -473,3 +482,18 @@ class CeleryTaskMetricsTest(SimpleTestCase):
         record.assert_not_called()
         log.assert_not_called()
         self.assertTrue(request.acknowledged)
+
+    def test_direct_failure_releases_own_callback_cycle(self):
+        info = self.error_info(ValueError("failure cleanup"))
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            request = self.request()
+            request.on_failure(info)
+            self.assertNotIn("on_success", request.__dict__)
+            ref = weakref.ref(request)
+            del request
+            self.assertIsNone(ref())
+        finally:
+            if was_enabled:
+                gc.enable()
