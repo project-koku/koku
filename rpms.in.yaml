@@ -22,12 +22,16 @@ packages:
   - gcc-gfortran
   - glibc-langpack-en
   - libffi-devel
+  - libgfortran
+  - libpq
   - libzstd-devel
   - libzstd
   - lz4-devel
   - make
   - ninja-build
+  - openblas
   - openblas-devel
+  - openblas-serial
   - openssl-devel
   - openssl-libs
   - pkgconf-pkg-config

@@ -46,7 +46,7 @@ repos:
         name: Check pipenv's Pipfile.lock to be consistent with Pipfile
         entry: pipenv verify
         language: python
-        additional_dependencies: ['pipenv']
+        additional_dependencies: ['pipenv==2026.6.2']
         files: (Pipfile|Pipfile\.lock)$
         pass_filenames: false
 
@@ -54,7 +54,7 @@ repos:
         name: Check on-prem requirements match Pipfile.lock
         entry: bash -o pipefail -c 'pipenv requirements --hash | diff -u requirements-onprem.txt -'
         language: python
-        additional_dependencies: ['pipenv']
+        additional_dependencies: ['pipenv==2026.6.2']
         files: ^(Pipfile|Pipfile\.lock|requirements-onprem\.txt)$
         pass_filenames: false
 
