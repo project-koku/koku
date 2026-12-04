@@ -1,8 +1,10 @@
 """Exercise real Celery request callbacks and task metric attribution."""
+import gc
 import os
 import signal
 import threading
 import time
+import weakref
 from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -55,14 +57,14 @@ class CeleryTaskMetricsTest(SimpleTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def request(self, route="ocp_xl", accepted=True):
+    def request(self, route="ocp_xl", accepted=True, args=None, kwargs=None):
         self.pool = Mock()
         cls = create_request_cls(
             celery_metrics.TaskMetricsRequest, self.task, self.pool, "worker-a", None, app=self.app
         )
         message = Message(
             headers={"id": "attempt-id", "task": self.task.name, "retries": 2},
-            body=(("tenant_a",), {}, None),
+            body=(("tenant_a",) if args is None else args, kwargs or {}, None),
             delivery_info={"routing_key": route},
         )
         request = cls(message, decoded=True, task=self.task, app=self.app, hostname="worker-a", on_ack=Mock())
@@ -232,3 +234,88 @@ class CeleryTaskMetricsTest(SimpleTestCase):
             request.on_success((False, None, "invalid runtime"))
         error.assert_called_once_with("Unable to prepare Celery task duration metrics")
         self.assertTrue(request.acknowledged)
+
+    def test_summarize_reports_preserves_first_customer_on_xl_and_penalty(self):
+        def summarize_reports(reports_to_summarize, queue_name=None, manifest_list=None, ingress_report_uuid=None):
+            return reports_to_summarize
+
+        self.task = self.app.task(name="masu.processor.tasks.summarize_reports")(
+            summarize_reports
+        )._get_current_object()
+        reports = [{"schema_name": "tenant_a", "provider_type": "AWS"}, {"schema_name": "tenant_b"}]
+        for route, queue_class, schema in (
+            ("summary_xl", "xl", "tenant_a"),
+            ("summary_penalty", "penalty", "tenant_a"),
+            ("summary", "default", "other"),
+        ):
+            with self.subTest(route=route):
+                request = self.request(route=route, args=(reports,))
+                request.on_success((False, None, 2.0))
+                self.assert_attempt("success", 2.0, queue_class=queue_class, schema=schema)
+        self.assertEqual(celery_metrics._extract_schema(self.task, (), {"reports_to_summarize": reports}), "tenant_a")
+        for invalid in ([], [None], ["tenant_a"], [{}]):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(celery_metrics._extract_schema(self.task, (invalid,), {}))
+
+    def test_outcome_error_still_allows_celery_to_acknowledge_failure(self):
+        info = self.error_info(ValueError("task error"))
+        for entrypoint in ("on_success", "on_failure"):
+            with self.subTest(entrypoint=entrypoint):
+                request = self.request()
+                with (
+                    patch.object(request, "_failure_outcome", side_effect=RuntimeError("metrics error")),
+                    patch.object(celery_metrics.LOG, "exception") as log,
+                ):
+                    if entrypoint == "on_success":
+                        request.on_success((True, info, 1.0))
+                    else:
+                        request.on_failure(info)
+                self.assertTrue(request.acknowledged)
+                self.assertGreaterEqual(log.call_count, 1)
+
+    def test_unpack_error_delegates_to_original_callback(self):
+        cls = create_request_cls(celery_metrics.TaskMetricsRequest, self.task, Mock(), "worker-a", None, app=self.app)
+        callback = Mock(return_value="celery-result")
+        cls.on_success = callback
+        message = Message(headers={"id": "attempt-id", "task": self.task.name}, body=((), {}, None))
+        request = cls(message, decoded=True, task=self.task, app=self.app)
+        invalid_result = (False,)
+        with patch.object(celery_metrics.LOG, "exception"):
+            result = request.on_success(invalid_result)
+        self.assertEqual(result, "celery-result")
+        callback.assert_called_once_with(request, invalid_result)
+
+    def test_finished_request_is_reclaimed_without_cycle_collection(self):
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            request = self.request()
+            request.on_success((False, None, 1.0))
+            ref = weakref.ref(request)
+            del request
+            self.assertIsNone(ref())
+        finally:
+            if was_enabled:
+                gc.enable()
+
+    def test_saved_pool_callback_still_deduplicates_after_wrapper_cleanup(self):
+        request = self.request()
+        callback = request.on_success
+        callback((False, None, 1.0))
+        self.assertNotIn("on_success", request.__dict__)
+        callback((False, None, 1.0))
+        self.assert_attempt("success", 1.0)
+
+    def test_celery_callback_exception_is_preserved_after_telemetry_error(self):
+        cls = create_request_cls(celery_metrics.TaskMetricsRequest, self.task, Mock(), "worker-a", None, app=self.app)
+        callback = Mock(side_effect=RuntimeError("celery callback error"))
+        cls.on_success = callback
+        message = Message(headers={"id": "attempt-id", "task": self.task.name}, body=((), {}, None))
+        request = cls(message, decoded=True, task=self.task, app=self.app)
+        with (
+            patch.object(celery_metrics.LOG, "exception"),
+            self.assertRaisesRegex(RuntimeError, "celery callback error"),
+        ):
+            request.on_success((False,))
+        callback.assert_called_once_with(request, (False,))
+        self.assertNotIn("on_success", request.__dict__)

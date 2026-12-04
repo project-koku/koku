@@ -7153,7 +7153,7 @@ data:
                   "mode": "none"
                 },
                 "thresholdsStyle": {
-                  "mode": "line+area"
+                  "mode": "off"
                 }
               },
               "displayName": "",
@@ -7164,14 +7164,6 @@ data:
                   {
                     "color": "green",
                     "value": null
-                  },
-                  {
-                    "color": "yellow",
-                    "value": 60
-                  },
-                  {
-                    "color": "red",
-                    "value": 300
                   }
                 ]
               },
@@ -7379,7 +7371,7 @@ data:
                   "mode": "none"
                 },
                 "thresholdsStyle": {
-                  "mode": "line+area"
+                  "mode": "off"
                 }
               },
               "displayName": "",
@@ -7390,14 +7382,6 @@ data:
                   {
                     "color": "green",
                     "value": null
-                  },
-                  {
-                    "color": "#EAB839",
-                    "value": 450
-                  },
-                  {
-                    "color": "red",
-                    "value": 550
                   }
                 ]
               },
@@ -7482,7 +7466,7 @@ data:
                   "mode": "none"
                 },
                 "thresholdsStyle": {
-                  "mode": "line+area"
+                  "mode": "off"
                 }
               },
               "displayName": "",
@@ -7493,14 +7477,6 @@ data:
                   {
                     "color": "green",
                     "value": null
-                  },
-                  {
-                    "color": "yellow",
-                    "value": 60
-                  },
-                  {
-                    "color": "red",
-                    "value": 300
                   }
                 ]
               },
@@ -7759,7 +7735,7 @@ data:
               "type": "prometheus",
               "uid": "${Datasource}"
             },
-            "definition": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\",task_name=~\"$task_name\"}, customer_schema)",
+            "definition": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\",task_name=~\"$task_name\",queue_class=~\"$queue_class\"}, customer_schema)",
             "hide": 0,
             "includeAll": true,
             "allValue": ".*",
@@ -7768,7 +7744,7 @@ data:
             "name": "customer_schema",
             "options": [],
             "query": {
-              "query": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\",task_name=~\"$task_name\"}, customer_schema)",
+              "query": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\",task_name=~\"$task_name\",queue_class=~\"$queue_class\"}, customer_schema)",
               "refId": "StandardVariableQuery"
             },
             "refresh": 1,

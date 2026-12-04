@@ -53,7 +53,7 @@ def _first_schema(values):
 
 
 def _schema_from_values(values):
-    """Return a schema passed directly or inside the task context."""
+    """Return a schema passed directly, in context, or in the first report."""
     schema = _first_schema(values)
     if schema:
         return schema
@@ -63,6 +63,11 @@ def _schema_from_values(values):
             schema = _first_schema(values.get(name))
             if schema:
                 return schema
+        for value in values.values():
+            if isinstance(value, list) and value:
+                schema = _first_schema(value[0])
+                if schema:
+                    return schema
     return None
 
 
@@ -122,7 +127,6 @@ class TaskMetricsRequest(Request):
         self._metrics_recorded = False
         # Celery's create_request_cls overrides on_success on the generated
         # subclass. Wrap that final bound callback, preserving its ack behavior.
-        self._metrics_pool_callback = self.on_success
         self.on_success = self._metrics_on_success
 
     def on_accepted(self, pid, time_accepted):
@@ -131,10 +135,18 @@ class TaskMetricsRequest(Request):
         return super().on_accepted(pid, time_accepted)
 
     def _metrics_on_success(self, result, **kwargs):
-        failed, retval, runtime = result
-        outcome = self._failure_outcome(retval) if failed else "success"
-        self._record_attempt(runtime, outcome)
-        return self._metrics_pool_callback(result, **kwargs)
+        try:
+            failed, retval, runtime = result
+            outcome = self._failure_outcome(retval) if failed else "success"
+            self._record_attempt(runtime, outcome)
+        except Exception:
+            LOG.exception("Unable to record Celery task result metrics")
+        finally:
+            # Release the instance-bound wrapper's reference cycle. The class
+            # retains Celery's generated callback, including its ack handling.
+            self.__dict__.pop("on_success", None)
+            callback_result = type(self).on_success(self, result, **kwargs)
+        return callback_result
 
     @staticmethod
     def _failure_outcome(exc_info):
@@ -149,9 +161,15 @@ class TaskMetricsRequest(Request):
 
     def on_failure(self, exc_info, send_failed_event=True, return_ok=False):
         """Include worker loss and hard timeouts reported by billiard."""
-        if self._metrics_started is not None:
-            self._record_attempt(monotonic() - self._metrics_started, self._failure_outcome(exc_info))
-        return super().on_failure(exc_info, send_failed_event=send_failed_event, return_ok=return_ok)
+        try:
+            if self._metrics_started is not None:
+                self._record_attempt(monotonic() - self._metrics_started, self._failure_outcome(exc_info))
+        except Exception:
+            LOG.exception("Unable to record Celery task failure metrics")
+        finally:
+            self.__dict__.pop("on_success", None)
+            callback_result = super().on_failure(exc_info, send_failed_event=send_failed_event, return_ok=return_ok)
+        return callback_result
 
     def _record_attempt(self, duration, outcome):
         with _METRIC_WRITE_LOCK:

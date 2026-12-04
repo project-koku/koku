@@ -1155,7 +1155,7 @@ Tasks expose Prometheus metrics:
 - `COST_MODEL_COST_UPDATE_ATTEMPTS_COUNTER` - Cost model update attempts
 
 Celery workers also record one duration observation per task attempt through the existing `/metrics` pull
-endpoint. The signal hooks live in [celery_metrics.py](../../koku/koku/celery_metrics.py); metric definitions
+endpoint. The parent Request callbacks live in [celery_metrics.py](../../koku/koku/celery_metrics.py); metric definitions
 are in [prometheus_stats.py](../../koku/masu/prometheus_stats.py).
 
 - `koku_celery_task_duration_seconds` - Duration histogram by task name, normalized queue class
@@ -1164,7 +1164,8 @@ are in [prometheus_stats.py](../../koku/masu/prometheus_stats.py).
   (`success`, `failure`, `retry`, `other`)
 - The `customer_schema` label contains the raw schema name only for XL and penalty routes; all other
   executions use `other`. This keeps customer attribution while avoiding customer labels on the
-  general queues.
+  general queues. Schemas are read from direct arguments, task context, or the first report dictionary
+  in a list argument such as `summarize_reports(reports_to_summarize, ...)`.
 
 Task IDs stay out of metric labels. Each completed pool attempt emits a structured log entry with the task ID,
 duration, outcome, retry count, worker, queue class, and customer schema for Kibana investigation. The
@@ -1172,7 +1173,8 @@ duration, outcome, retry count, worker, queue class, and customer schema for Kib
 [`LogErrorsTask`](../../koku/koku/celery.py) records from the worker parent's pool callbacks. There is no
 metrics queue, consumer thread, or child signal writer. Celery generates an optimized `on_success` method;
 the request wraps that final bound callback during initialization and preserves Celery's acknowledgement,
-retry, and failure handling.
+retry, and failure handling even if telemetry raises. The instance callback wrapper is removed when the
+attempt completes so finished requests can be reclaimed without a cyclic garbage collection pass.
 
 Completed child results supply their execution runtime. Worker loss and hard timeouts without a child result
 use monotonic elapsed time since pool acceptance, including any delay before the parent detects the failure.
