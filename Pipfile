@@ -14,7 +14,7 @@ cachetools = ">=4.1.0"
 celery = ">=5.2.2"
 ciso8601 = ">=2.1"
 confluent-kafka = ">=2.1.0"
-Django = "~=5.2.0"
+Django = ">=5.2.20,<5.3"  # floor: CVE-2026-132092 range/in lookup SQLi (fixed in 5.2.20)
 django-cors-headers = ">=3.1"
 django-environ = ">=0.4"
 django-extensions = ">=2.2"
@@ -32,7 +32,6 @@ jinjasql2 = "*"
 numpy = {version = "*", markers = "platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'x86_64'"}
 prometheus-client = ">=0.7"
 psutil = ">=5.6"
-pyarrow = ">=0.17.1"
 python-dateutil = ">=2.8"
 querystring-parser = ">=1.2"
 redis = ">=5.0.1"
@@ -82,6 +81,7 @@ koku-nise = "*"
 hypothesis = "==6.170.15"
 
 [saas]
+pyarrow = ">=0.17.1"
 trino = "*"
 unleashclient = "*"
 
