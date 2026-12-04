@@ -3,6 +3,8 @@ name: PR Labeler
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -12,6 +14,7 @@ permissions:
 jobs:
   smokes-labeler:
     name: Smoke Test Label
+    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
 
     steps:
