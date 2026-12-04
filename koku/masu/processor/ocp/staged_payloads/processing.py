@@ -65,7 +65,7 @@ class EmptyPayloadFileError(pd.errors.EmptyDataError):
 def get_data_frame(file_path: os.PathLike):
     """Read CSV into dataframe, validate/sanitize for SQLi/XSS, and write back to file."""
     try:
-        df = pd.read_csv(file_path, dtype=pd.StringDtype(storage="pyarrow"), on_bad_lines="warn")
+        df = pd.read_csv(file_path, dtype=utils.get_string_dtype(), on_bad_lines="warn")
 
         df, issues = df.ocp.validate_and_sanitize()
 
