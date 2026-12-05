@@ -62,7 +62,7 @@ from masu.processor._tasks.process import _process_report_file
 from masu.processor._tasks.remove_expired import _remove_expired_data
 from masu.processor._tasks.remove_expired import _remove_expired_trino_partitions
 from masu.processor.cost_model_cost_updater import CostModelCostUpdater
-from masu.processor.cost_model_run_lock import billing_months
+from masu.processor.cost_model_run_lock import cost_model_run_months
 from masu.processor.cost_model_run_lock import provider_month_locks
 from masu.processor.ocp.ocp_cloud_parquet_summary_updater import DELETE_TABLE
 from masu.processor.ocp.ocp_cloud_parquet_summary_updater import TRUNCATE_TABLE
@@ -1420,7 +1420,7 @@ def update_cost_model_costs(  # noqa: C901
             dh = DateHelper()
             run_start = to_date(start_date) if start_date else dh.this_month_start.date()
             run_end = to_date(end_date) if end_date else dh.today.date()
-            run_lock = provider_month_locks(provider_uuid, billing_months(run_start, run_end))
+            run_lock = provider_month_locks(provider_uuid, cost_model_run_months(run_start, run_end))
         else:
             run_lock = nullcontext(True)
         with run_lock as acquired:
