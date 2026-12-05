@@ -506,6 +506,133 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
         summary.Object.return_value = obj
         return summary
 
+    @patch("masu.util.ocp.common.LOG")
+    @patch("masu.util.ocp.common.perf_counter", side_effect=[10.0, 12.0, 12.0, 12.25])
+    @patch("masu.util.ocp.common._get_s3_objects")
+    def test_dedup_logs_scan_counts_and_timings(self, mock_get, mock_clock, mock_log):
+        """Count all listed objects, attempted metadata loads, and only valid day matches."""
+        day = "2026-01-15"
+        other_day = self._make_s3_obj_summary("pod_usage.2026-01-16.0.parquet", {})
+        mock_get.side_effect = [
+            iter(
+                [
+                    self._make_s3_obj_summary(
+                        f"hourly/pod_usage.{day}.200.0.parquet",
+                        {"manifestid": "200", "reportnumhours": "24", "reportdatestart": day},
+                    ),
+                    other_day,
+                    self._make_s3_obj_summary(
+                        f"hourly/pod_usage.{day}.mismatch.parquet", {"reportdatestart": "2026-01-16"}
+                    ),
+                    self._make_s3_obj_summary(f"hourly/pod_usage.{day}.orphan.parquet", {"reportdatestart": day}),
+                ]
+            ),
+            iter(
+                [
+                    self._make_s3_obj_summary(
+                        f"daily/pod_usage.{day}.100.0.parquet",
+                        {"manifestid": "100", "reportnumhours": "18", "reportdatestart": day},
+                    ),
+                ]
+            ),
+            iter(
+                [
+                    self._make_s3_obj_summary(
+                        f"cloud/openshift.{day}.100.0.parquet",
+                        {"manifestid": "100", "reportnumhours": "18", "reportdatestart": day},
+                    ),
+                ]
+            ),
+        ]
+        context = {"filename": f"pod_usage.{day}.200.0.csv", "report_type": "pod_usage"}
+
+        result = utils.deduplicate_s3_objects_by_metadata(
+            "req", ["hourly", "daily", "cloud"], "200", "24", day, context=context
+        )
+
+        self.assertCountEqual(result, [f"daily/pod_usage.{day}.100.0.parquet", f"cloud/openshift.{day}.100.0.parquet"])
+        other_day.Object.assert_not_called()
+        self.assertEqual(mock_get.call_count, 3)
+        record = mock_log.info.call_args.args[0]
+        self.assertEqual(record["message"], "OCP parquet dedup post-write day-level S3 scan complete")
+        self.assertEqual(record["tracing_id"], "req")
+        self.assertEqual(record["filename"], context["filename"])
+        self.assertEqual(record["report_type"], "pod_usage")
+        self.assertEqual(record["objects_listed"], 6)
+        self.assertEqual(record["metadata_reads"], 5)
+        self.assertEqual(record["objects_found"], 3)
+        self.assertEqual(record["keys_to_delete"], 2)
+        self.assertEqual(record["scan_elapsed_ms"], 2000.0)
+        self.assertEqual(record["selection_elapsed_ms"], 250.0)
+        self.assertEqual(context, {"filename": f"pod_usage.{day}.200.0.csv", "report_type": "pod_usage"})
+
+    @patch("masu.util.ocp.common.LOG")
+    @patch("masu.util.ocp.common.perf_counter", side_effect=[1.0, 1.0, 1.0, 1.0])
+    @patch("masu.util.ocp.common._get_s3_objects", return_value=iter(()))
+    def test_dedup_logs_empty_scan(self, mock_get, mock_clock, mock_log):
+        """An empty scan still reports its timings and zero counters."""
+        result = utils.deduplicate_s3_objects_by_metadata("req", ["prefix"], "100", "24", "2026-01-15")
+
+        self.assertEqual(result, [])
+        record = mock_log.info.call_args.args[0]
+        for field in ("objects_listed", "metadata_reads", "objects_found", "keys_to_delete"):
+            self.assertEqual(record[field], 0)
+        self.assertEqual(record["scan_elapsed_ms"], 0.0)
+        self.assertEqual(record["selection_elapsed_ms"], 0.0)
+
+    @patch("masu.util.ocp.common.LOG")
+    @patch("masu.util.ocp.common.perf_counter", side_effect=[10.0, 11.5])
+    @patch("masu.util.ocp.common._get_s3_objects")
+    def test_dedup_logs_partial_scan_on_error(self, mock_get, mock_clock, mock_log):
+        """A listing error retains the duration and counters without logging scan success."""
+        day = "2026-01-15"
+        error = ClientError({}, "ListObjects")
+
+        def objects_then_error():
+            yield self._make_s3_obj_summary(
+                f"pod_usage.{day}.100.0.parquet",
+                {"manifestid": "100", "reportnumhours": "24", "reportdatestart": day},
+            )
+            raise error
+
+        mock_get.return_value = objects_then_error()
+        result = utils.deduplicate_s3_objects_by_metadata(
+            "req", ["prefix"], "100", "24", day, context={"filename": "split.csv"}
+        )
+
+        self.assertEqual(result, [])
+        mock_log.info.assert_not_called()
+        mock_log.warning.assert_called_once()
+        record = mock_log.warning.call_args.args[0]
+        self.assertEqual(record["message"], "post-write dedup: unable to list s3 objects")
+        self.assertEqual(record["filename"], "split.csv")
+        self.assertEqual(record["tracing_id"], "req")
+        self.assertEqual(record["reportdatestart"], day)
+        self.assertEqual(record["s3_path"], "prefix")
+        self.assertEqual(record["objects_listed"], 1)
+        self.assertEqual(record["metadata_reads"], 1)
+        self.assertEqual(record["scan_elapsed_ms"], 1500.0)
+        self.assertIs(mock_log.warning.call_args.kwargs["exc_info"], error)
+
+    @patch("masu.util.ocp.common.LOG")
+    @patch("masu.util.ocp.common.perf_counter", side_effect=[10.0, 10.5])
+    @patch("masu.util.ocp.common._get_s3_objects")
+    def test_dedup_counts_failed_metadata_read(self, mock_get, mock_clock, mock_log):
+        """The metadata counter includes a failed load, without counting it as a found object."""
+        metadata = Mock()
+        metadata.get.side_effect = ClientError({}, "HeadObject")
+        mock_get.return_value = [self._make_s3_obj_summary("pod_usage.2026-01-15.100.0.parquet", metadata)]
+
+        result = utils.deduplicate_s3_objects_by_metadata("req", ["prefix"], "100", "24", "2026-01-15")
+
+        self.assertEqual(result, [])
+        mock_log.info.assert_not_called()
+        mock_log.warning.assert_called_once()
+        record = mock_log.warning.call_args.args[0]
+        self.assertEqual(record["objects_listed"], 1)
+        self.assertEqual(record["metadata_reads"], 1)
+        self.assertEqual(record["scan_elapsed_ms"], 500.0)
+
     @patch("masu.util.ocp.common._get_s3_objects")
     def test_dedup_scenarios(self, mock_get):
         """Test dedup across multiple S3 scan scenarios."""
