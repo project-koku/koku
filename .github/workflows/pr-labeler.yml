@@ -33,8 +33,10 @@ jobs:
 
       - name: Get changed files
         id: changed-files
+        continue-on-error: true
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
+          escape_json: false
           fail_on_initial_diff_error: true
           json: true
           output_renamed_files_as_deleted_and_added: true
@@ -44,10 +46,17 @@ jobs:
         id: check-files
         env:
           CHANGED_FILES_JSON: ${{ steps.changed-files.outputs.all_changed_and_modified_files }}
+          CHANGED_FILES_OUTCOME: ${{ steps.changed-files.outcome }}
         run: |
           set -o pipefail
+          if [ "$CHANGED_FILES_OUTCOME" != "success" ]; then
+            echo "::warning::Could not compute changed files; conservatively requiring smoke tests."
+            echo "RUN_TESTS=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
           if printf '%s' "$CHANGED_FILES_JSON" | .github/scripts/files_require_smokes.sh; then
-            echo "RUN_TESTS=true" >> $GITHUB_ENV
+            echo "RUN_TESTS=true" >> "$GITHUB_ENV"
           else
             status=$?
             if [ "$status" -ne 10 ]; then
