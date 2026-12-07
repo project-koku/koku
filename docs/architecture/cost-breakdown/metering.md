@@ -4,7 +4,11 @@
 [COST-2105](https://redhat.atlassian.net/browse/COST-2105) (PRD04, this breakdown),
 [COST-4415](https://redhat.atlassian.net/browse/COST-4415) (breakdown per cloud service),
 [COST-8022](https://redhat.atlassian.net/browse/COST-8022) (AI Grid PoC, depends on COST-7529).
-**Status**: design, agreed with product (Pau Garcia Quiles) on 2026-11-30; not implemented.
+**Status**: design agreed with product (Pau Garcia Quiles) on 2026-11-30. In progress on the branch
+(2026-12-07): migration `0358` adds the columns (M1); the usage-rate rows store `metric`,
+`metered_quantity` and `rate_value` (M2, `insert_usage_rates_to_usage.sql`, test
+`masu/test/database/test_rtu_metering.py`). Monthly, tag, VM, GPU and project rates, zero rates and the
+API (M3-M5) wait for the open questions below.
 **Branch**: `mpovolny/rtu-hardening` (plan in `dev/rtu-hardening/rtu-race-map.md`, "COST-7529 metering").
 
 ## The requirement
