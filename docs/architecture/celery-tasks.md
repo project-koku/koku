@@ -1157,6 +1157,57 @@ Tasks expose Prometheus metrics:
 - `REPORT_SUMMARY_ATTEMPTS_COUNTER` - Summary attempts
 - `COST_MODEL_COST_UPDATE_ATTEMPTS_COUNTER` - Cost model update attempts
 
+Celery workers also record one duration observation per task attempt through the existing `/metrics` pull
+endpoint. The parent Request callbacks live in [celery_metrics.py](../../koku/koku/celery_metrics.py); metric definitions
+are in [prometheus_stats.py](../../koku/masu/prometheus_stats.py).
+
+- `koku_celery_task_duration_seconds` - Duration histogram by task name, normalized queue class
+  (`default`, `xl`, `penalty`), and customer schema
+- `koku_celery_task_executions_total` - Attempt count by task name, queue class, and outcome
+  (`success`, `failure`, `retry`, `other`)
+- The `customer_schema` label contains the raw schema name only for XL and penalty routes; all other
+  executions use `other`. This keeps customer attribution while avoiding customer labels on the
+  general queues. Schemas are read from direct arguments, task context, or the first report dictionary
+  in a list argument such as `summarize_reports(reports_to_summarize, ...)`.
+
+Task IDs stay out of metric labels. Each completed pool attempt emits a structured log entry with the task ID,
+duration, outcome, retry count, worker, queue class, and customer schema for Kibana investigation. The
+[`TaskMetricsRequest`](../../koku/koku/celery_metrics.py) used by
+[`LogErrorsTask`](../../koku/koku/celery.py) records from the worker parent's pool callbacks. There is no
+metrics queue, consumer thread, or child signal writer. Celery generates an optimized `on_success` method;
+the request wraps that final bound callback during initialization and preserves Celery's acknowledgement,
+retry, and failure handling even if telemetry raises. The instance callback wrapper is removed when the
+attempt completes so finished requests can be reclaimed without a cyclic garbage collection pass.
+
+Successful child results supply their execution runtime. Celery failures and retries can omit the runtime;
+those attempts, worker loss, and hard timeouts use monotonic elapsed time since pool acceptance, including
+any delay before the parent detects the failure.
+Duplicate callback notifications are counted once per request. Attempts that never reach pool acceptance
+and direct/eager execution do not produce these pool metrics. Terminating the entire worker pod before a
+callback or scrape can still lose observations.
+
+Async prefork callbacks execute on the parent event loop. For the threaded pool fallback, a lock around
+metric updates and `os.register_at_fork` handlers ensure a fork waits for those updates to finish; the lock
+is released in both parent and child. The parent alone writes these task metrics, avoiding a new pair of
+histogram and counter files for every recycled child. Both task metrics bind an isolated value group when
+labels are first used. Its `histogram_-<pid>.db` and `counter_-<pid>.db` files use negative identifiers to avoid
+sharing mmap writers with existing positive-PID files. Ordinary child metric updates cannot reset inherited
+task series into child files; the multiprocess collector merges the two groups normally.
+
+The probe server's [`/metrics` handler](../../koku/koku/probe_server.py) merges multiprocess files on every
+scrape. The parent histogram and counter files remain between scrapes because they hold cumulative values for
+the next scrape; the worker pod's `/tmp` is cleared when the pod is replaced. Other metrics written directly
+by child processes still follow the existing per-process file lifecycle. The
+[`mark_process_dead` call](../../koku/gunicorn_conf.py) is for Gunicorn children and only cleans live-gauge
+files; deleting histogram or counter files would make the aggregated values drop. For a production `/tmp`
+snapshot (with `pods/exec` access):
+
+```sh
+oc --context=prod -n hccm-prod exec deploy/koku-clowder-worker-download -- sh -c 'ls /tmp/*.db | wc -l; du -sh /tmp'
+```
+
+Histogram boundaries are 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, and 3600 seconds.
+
 ### Task Inspection
 
 Use `get_celery_queue_items` task to inspect queue contents:

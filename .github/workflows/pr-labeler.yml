@@ -3,6 +3,8 @@ name: PR Labeler
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -12,6 +14,7 @@ permissions:
 jobs:
   smokes-labeler:
     name: Smoke Test Label
+    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
 
     steps:
@@ -28,31 +31,38 @@ jobs:
       - name: Fetch PR head
         run: git fetch origin pull/${{ github.event.pull_request.number }}/head
 
-      - name: get Docker image files
-        id: docker-files
-        run: .github/scripts/files_require_smokes.sh >> docker-files.txt
-
-      - name: add other required files
-        id: add-files
-        run: |
-          echo .dockerignore >> docker-files.txt;
-          echo Dockerfile >> docker-files.txt;
-          echo deploy/clowdapp.yaml >> docker-files.txt;
-
-      - name: Show Dockerfiles
-        run: cat docker-files.txt
-
       - name: Get changed files
         id: changed-files
+        continue-on-error: true
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
-          files_from_source_file: docker-files.txt
+          escape_json: false
+          fail_on_initial_diff_error: true
+          json: true
+          output_renamed_files_as_deleted_and_added: true
+          safe_output: false
 
       - name: Set whether to run tests
         id: check-files
+        env:
+          CHANGED_FILES_JSON: ${{ steps.changed-files.outputs.all_changed_and_modified_files }}
+          CHANGED_FILES_OUTCOME: ${{ steps.changed-files.outcome }}
         run: |
-          if [ ! -z "${{ steps.changed-files.outputs.all_changed_and_modified_files }}" ]; then
-            echo "RUN_TESTS=true" >> $GITHUB_ENV
+          set -o pipefail
+          if [ "$CHANGED_FILES_OUTCOME" != "success" ]; then
+            echo "::warning::Could not compute changed files; conservatively requiring smoke tests."
+            echo "RUN_TESTS=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          if printf '%s' "$CHANGED_FILES_JSON" | .github/scripts/files_require_smokes.sh; then
+            echo "RUN_TESTS=true" >> "$GITHUB_ENV"
+          else
+            status=$?
+            if [ "$status" -ne 10 ]; then
+              echo "::warning::Could not classify changed files; conservatively requiring smoke tests."
+              echo "RUN_TESTS=true" >> "$GITHUB_ENV"
+            fi
           fi
 
       - name: Set smokes-required label

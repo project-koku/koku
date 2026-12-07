@@ -84,9 +84,9 @@ subject; first line under 72 characters.
    **enablement** flag (`cost-management.backend.<feature>`): ON = new path, default
    OFF in stage/prod. Use `dev_fallback=True` for local/dev. Do **not** use
    `disable-*` for feature rollout (ops kill-switches only). Define constants in
-   `koku/masu/processor/__init__.py`. Keep the legacy path until the flag has been ON
-   in production for at least one billing cycle. API-only additive changes may skip
-   a flag. Details: [`docs/agent/unleash-flags.md`](docs/agent/unleash-flags.md).
+   `koku/masu/processor/__init__.py`. Remove the flag and the legacy path once the
+   new path is validated in production. API-only additive changes may skip a flag.
+   Details: [`docs/agent/unleash-flags.md`](docs/agent/unleash-flags.md).
 4. **SQL templates** — three directories (`sql/`, `trino_sql/`, `self_hosted_sql/`).
    Shared openshift templates must stay in sync across `trino_sql/` and
    `self_hosted_sql/`. Port changes, don't copy — the SQL dialects differ.

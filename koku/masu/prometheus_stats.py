@@ -3,11 +3,59 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 """Prometheus Stats."""
+import os
+import time
+
 from prometheus_client import CollectorRegistry
 from prometheus_client import Counter
 from prometheus_client import Gauge
 from prometheus_client import Histogram
 from prometheus_client import multiprocess
+from prometheus_client import values
+from prometheus_client.utils import floatToGoString
+
+
+# A separate value group prevents ordinary child metrics from resetting the
+# inherited task series. Negative file identifiers keep its mmap writers apart
+# from the default group's positive-PID files. The collector merges both groups.
+_PARENT_VALUE_CLASS = (
+    values.MultiProcessValue(process_identifier=lambda: -os.getpid())
+    if values.ValueClass._multiprocess
+    else values.MutexValue
+)
+
+
+class _ParentCounter(Counter):
+    """Bind parent-only counters to their own value group at label creation."""
+
+    def _metric_init(self):
+        self._value = _PARENT_VALUE_CLASS(
+            self._type, self._name, self._name + "_total", self._labelnames, self._labelvalues, self._documentation
+        )
+        self._created = time.time()
+
+
+class _ParentHistogram(Histogram):
+    """Use the normal histogram behavior with isolated parent-only values."""
+
+    def _metric_init(self):
+        # Histogram._metric_init binds the global ValueClass when .labels()
+        # creates a child. Bind our value group here without swapping globals.
+        self._created = time.time()
+        self._sum = _PARENT_VALUE_CLASS(
+            self._type, self._name, self._name + "_sum", self._labelnames, self._labelvalues, self._documentation
+        )
+        self._buckets = [
+            _PARENT_VALUE_CLASS(
+                self._type,
+                self._name,
+                self._name + "_bucket",
+                self._labelnames + ("le",),
+                self._labelvalues + (floatToGoString(bound),),
+                self._documentation,
+            )
+            for bound in self._upper_bounds
+        ]
 
 
 WORKER_REGISTRY = CollectorRegistry()
@@ -231,6 +279,20 @@ RTU_MARKUP_DURATION = Histogram(
     "Time to populate markup rates_to_usage rows",
     ["provider_type"],
 )
+
+CELERY_TASK_DURATION_SECONDS = _ParentHistogram(
+    "koku_celery_task_duration_seconds",
+    "Duration of each Celery task attempt in seconds, by task, queue, and customer schema",
+    ["task_name", "queue_class", "customer_schema"],
+    buckets=(0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600),
+)
+
+CELERY_TASK_EXECUTIONS_TOTAL = _ParentCounter(
+    "koku_celery_task_executions_total",
+    "Number of completed Celery task attempts by outcome",
+    ["task_name", "queue_class", "outcome"],
+)
+
 SOURCES_KAFKA_LOOP_RETRY = Counter("sources_kafka_retry_errors", "Number of sources kafka retry errors")
 
 SOURCES_PROVIDER_OP_RETRY_LOOP_COUNTER = Counter(
