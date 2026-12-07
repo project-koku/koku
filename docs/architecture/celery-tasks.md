@@ -44,6 +44,7 @@ This document provides a comprehensive map of all Celery tasks used in the Koku 
 - Max retries: Configured via `settings.MAX_UPDATE_RETRIES`
 - Exponential backoff with jitter (max 600 seconds)
 - Marks the download manifest failed only after the Azure authorization retries are exhausted
+- Returns normally after exhaustion so the chord callback can finish processing other downloaded reports
 
 **Workflow**:
 1. Downloads report file from provider

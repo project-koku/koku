@@ -40,6 +40,7 @@ from masu.database.aws_report_db_accessor import AWSReportDBAccessor
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.exceptions import MasuProcessingError
 from masu.exceptions import MasuProviderError
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.external.downloader.report_downloader_base import ReportDownloaderWarning
 from masu.external.report_downloader import ReportDownloaderError
 from masu.processor._tasks.download import _get_report_files
@@ -75,6 +76,8 @@ from reporting.ingress.models import IngressReports
 from reporting.models import OCPUsageLineItemDailySummary
 from reporting_common.models import CostUsageReportManifest
 from reporting_common.models import CostUsageReportStatus
+from reporting_common.states import ManifestState
+from reporting_common.states import ManifestStep
 
 
 class FakeDownloader(Mock):
@@ -482,6 +485,56 @@ class TestProcessorTasks(MasuTestCase):
                     mock_get_files.assert_called()
                     mock_cache_remove.assert_called()
                     mock_process_files.assert_not_called()
+
+    def test_get_report_files_retryable_download_error(self):
+        """Test that a transient download error propagates for Celery retry."""
+        report_args = self.get_report_args.copy()
+        report_args["report_context"] = {"manifest_id": 42}
+        retryable_error = ReportDownloaderRetryableError("transient Azure authorization failure")
+
+        with (
+            patch("masu.processor.tasks._get_report_files", side_effect=retryable_error),
+            patch("masu.processor.tasks.WorkerCache") as mock_worker_cache,
+            patch("masu.processor.worker_cache.CELERY_INSPECT"),
+            patch("masu.processor.tasks.ReportManifestDBAccessor") as mock_manifest_accessor,
+        ):
+            get_report_files.push_request(id="retry-test", retries=0, called_directly=True)
+            try:
+                with self.assertRaises(ReportDownloaderRetryableError):
+                    get_report_files.run(**report_args)
+            finally:
+                get_report_files.pop_request()
+
+        mock_worker_cache.return_value.remove_task_from_cache.assert_called_once()
+        mock_manifest_accessor.return_value.update_manifest_state.assert_not_called()
+
+    def test_get_report_files_retryable_download_error_exhausted(self):
+        """Test exhausted retries mark the download failed without failing the chord."""
+        report_args = self.get_report_args.copy()
+        report_args["report_context"] = {"manifest_id": 42}
+        retryable_error = ReportDownloaderRetryableError("transient Azure authorization failure")
+
+        with (
+            patch("masu.processor.tasks._get_report_files", side_effect=retryable_error),
+            patch("masu.processor.tasks.WorkerCache") as mock_worker_cache,
+            patch("masu.processor.worker_cache.CELERY_INSPECT"),
+            patch("masu.processor.tasks.ReportManifestDBAccessor") as mock_manifest_accessor,
+            patch("masu.processor.tasks.worker_stats.REPORT_FILE_DOWNLOAD_ERROR_COUNTER.labels") as mock_counter,
+        ):
+            get_report_files.push_request(
+                id="retry-exhausted-test", retries=settings.MAX_UPDATE_RETRIES, called_directly=True
+            )
+            try:
+                result = get_report_files.run(**report_args)
+            finally:
+                get_report_files.pop_request()
+
+        self.assertIsNone(result)
+        mock_worker_cache.return_value.remove_task_from_cache.assert_called_once()
+        mock_manifest_accessor.return_value.update_manifest_state.assert_called_once_with(
+            ManifestStep.DOWNLOAD, ManifestState.FAILED, 42
+        )
+        mock_counter.assert_called_once_with(provider_type=Provider.PROVIDER_AWS_LOCAL)
 
     @patch("masu.processor.tasks.WorkerCache.remove_task_from_cache")
     @patch("masu.processor.worker_cache.CELERY_INSPECT")

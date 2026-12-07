@@ -23,6 +23,7 @@ from masu.external.downloader.azure.azure_service import AzureCostReportNotFound
 from masu.external.downloader.azure.azure_service import AzureService
 from masu.external.downloader.azure.azure_service import AzureServiceError
 from masu.external.downloader.azure.azure_service import ResourceNotFoundError
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.test import MasuTestCase
 from providers.azure.client import AzureClientFactory
 
@@ -247,6 +248,55 @@ class AzureServiceTest(MasuTestCase):
             self.assertEqual(export.get("container"), self.container_name)
             self.assertEqual(export.get("directory"), self.export_directory)
             self.assertIn("{}_{}".format(self.container_name, "blob"), export.get("name"))
+
+    def test_describe_cost_management_exports_retries_s2s_error(self):
+        """Test that the transient Cost Management S2S error remains retryable."""
+        svc = self.get_mock_client()
+        error = HttpResponseError("Cost Management S2S authorization failure")
+        error.status_code = 401
+        error.error = {"code": "S2S17001"}
+        svc._factory.cost_management_client.exports.list.side_effect = error
+
+        with self.assertRaises(ReportDownloaderRetryableError) as raised:
+            svc.describe_cost_management_exports()
+
+        self.assertIs(raised.exception.__cause__, error)
+
+    def test_describe_named_cost_management_export_retries_s2s_error(self):
+        """Test that the named export lookup preserves the retryable S2S error."""
+        svc = self.get_mock_client(scope=f"/subscriptions/{self.subscription_id}", export_name="daily-export")
+        error = HttpResponseError("Cost Management S2S authorization failure")
+        error.status_code = 401
+        error.error = Mock(code="S2S17001")
+        svc._factory.cost_management_client.exports.get.side_effect = error
+
+        with self.assertRaises(ReportDownloaderRetryableError) as raised:
+            svc.describe_cost_management_exports()
+
+        self.assertIs(raised.exception.__cause__, error)
+
+    def test_describe_cost_management_exports_does_not_retry_other_unauthorized_errors(self):
+        """Test that unrelated 401 errors keep their existing error type."""
+        svc = self.get_mock_client()
+        error = HttpResponseError("Authorization failed")
+        error.status_code = 401
+        error.error = {"code": "AuthorizationFailed"}
+        svc._factory.cost_management_client.exports.list.side_effect = error
+
+        with self.assertRaises(HttpResponseError) as raised:
+            svc.describe_cost_management_exports()
+
+        self.assertIs(raised.exception, error)
+
+    def test_retryable_cost_management_error_falls_back_to_message_code(self):
+        """Test S2S matching from the error message and reject other statuses."""
+        error = HttpResponseError("S2S17001")
+        error.status_code = 401
+
+        self.assertTrue(AzureService._is_retryable_cost_management_auth_error(error))
+
+        error.status_code = 403
+        self.assertFalse(AzureService._is_retryable_cost_management_auth_error(error))
 
     def test_get_latest_cost_export_http_error(self):
         """Test that the latest cost export catches the error for Azure HttpError."""

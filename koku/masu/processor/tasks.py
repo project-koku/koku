@@ -609,6 +609,7 @@ def get_report_files(  # noqa: C901
             ReportManifestDBAccessor().update_manifest_state(
                 ManifestStep.DOWNLOAD, ManifestState.FAILED, report_context["manifest_id"]
             )
+            return None
         LOG.warning(
             log_json(
                 tracing_id,
