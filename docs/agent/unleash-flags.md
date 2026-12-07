@@ -52,7 +52,7 @@ MY_FEATURE_UNLEASH_FLAG = "cost-management.backend.my_feature_name"
 if is_feature_flag_enabled_by_schema(schema, MY_FEATURE_UNLEASH_FLAG, dev_fallback=True):
     # new path
 else:
-    # legacy path — must remain functional until flag is ON in prod ≥1 billing cycle
+    # legacy path — must remain functional until the flag is removed
 ```
 
 Prefer a named helper in `__init__.py` when checked from many call sites.
@@ -127,7 +127,7 @@ UI Unleash setup differs (proxy client, context). Do not assume backend
 
 1. Create code + Unleash UI flag (permission-based, correct stickiness)
 2. Roll out: OFF → selective schemas → stage 100% → prod (only after the card reaches Release to Prod Pending)
-3. Keep legacy path ≥1 billing cycle after prod enablement
+3. Validate the new path in production with the flag ON (the flag stays as the rollback switch until then)
 4. Remove gate, legacy path, constant, on-prem default; archive Unleash feature
 
 ## Related
