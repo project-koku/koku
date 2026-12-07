@@ -44,6 +44,7 @@ from koku.trino_database import TrinoQueryNotFoundError
 from masu.database.report_manifest_db_accessor import ReportManifestDBAccessor
 from masu.exceptions import MasuProcessingError
 from masu.exceptions import MasuProviderError
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.external.downloader.report_downloader_base import ReportDownloaderWarning
 from masu.external.report_downloader import ReportDownloaderError
 from masu.processor import is_celery_task_delay_disabled
@@ -445,7 +446,7 @@ def record_report_status(manifest_id, file_name, tracing_id, context={}):
     name="masu.processor.tasks.get_report_files",
     queue=DownloadQueue.DEFAULT,
     bind=True,
-    autoretry_for=(TrinoQueryNotFoundError,),
+    autoretry_for=(TrinoQueryNotFoundError, ReportDownloaderRetryableError),
     max_retries=settings.MAX_UPDATE_RETRIES,
     retry_backoff=True,
     retry_backoff_max=600,
@@ -518,6 +519,8 @@ def get_report_files(  # noqa: C901
                 report_context,
                 ingress_reports,
             )
+        except ReportDownloaderRetryableError:
+            raise
         except (MasuProcessingError, MasuProviderError, ReportDownloaderError) as err:
             worker_stats.REPORT_FILE_DOWNLOAD_ERROR_COUNTER.labels(provider_type=provider_type).inc()
             WorkerCache().remove_task_from_cache(cache_key)
@@ -598,6 +601,29 @@ def get_report_files(  # noqa: C901
     except ReportDownloaderWarning as err:
         LOG.warning(log_json(tracing_id, msg=f"Report downloader Warning: {err}", context=context), exc_info=err)
         WorkerCache().remove_task_from_cache(cache_key)
+    except ReportDownloaderRetryableError as err:
+        WorkerCache().remove_task_from_cache(cache_key)
+        retries_exhausted = self.request.retries >= settings.MAX_UPDATE_RETRIES
+        if retries_exhausted:
+            worker_stats.REPORT_FILE_DOWNLOAD_ERROR_COUNTER.labels(provider_type=provider_type).inc()
+            ReportManifestDBAccessor().update_manifest_state(
+                ManifestStep.DOWNLOAD, ManifestState.FAILED, report_context["manifest_id"]
+            )
+        LOG.warning(
+            log_json(
+                tracing_id,
+                msg=(
+                    "Azure Cost Management authorization retry limit reached"
+                    if retries_exhausted
+                    else "Retrying Azure Cost Management authorization failure"
+                ),
+                context=context,
+                retry=self.request.retries + 1,
+                max_retries=settings.MAX_UPDATE_RETRIES,
+            ),
+            exc_info=err,
+        )
+        raise
     except Exception as err:
         worker_stats.PROCESS_REPORT_ERROR_COUNTER.labels(provider_type=provider_type).inc()
         LOG.error(log_json(tracing_id, msg=f"Unknown downloader exception: {err}", context=context), exc_info=err)

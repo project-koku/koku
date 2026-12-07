@@ -40,9 +40,10 @@ This document provides a comprehensive map of all Celery tasks used in the Koku 
 - `ingress_reports_uuid` - Optional ingress report UUID
 
 **Retry Configuration**:
-- Auto-retries on `TrinoQueryNotFoundError`
+- Auto-retries on `TrinoQueryNotFoundError` and transient Azure Cost Management authorization errors (`401` with code `S2S17001`)
 - Max retries: Configured via `settings.MAX_UPDATE_RETRIES`
 - Exponential backoff with jitter (max 600 seconds)
+- Marks the download manifest failed only after the Azure authorization retries are exhausted
 
 **Workflow**:
 1. Downloads report file from provider
@@ -1231,7 +1232,7 @@ get_celery_queue_items.delay(task_name='masu.processor.tasks.update_summary_tabl
 ### Automatic Retries
 
 Tasks with automatic retry configuration:
-- `get_report_files` - Retries on Trino 404 errors
+- `get_report_files` - Retries on Trino 404 errors and Azure Cost Management `401` responses with code `S2S17001`
 - `update_openshift_on_cloud` - Retries on cloud correlation errors
 - `delete_archived_data` - Retries on AWS client errors
 - `delete_source` - Retries on provider processing errors
