@@ -114,8 +114,9 @@ class RatesToUsageMeteringTest(MasuTestCase):
 
     def _rows(self):
         with schema_context(self.schema):
+            # The pipeline passes uuid.UUID values; a plain string would bind as text.
             OCPReportDBAccessor(self.schema).populate_usage_rates_to_usage(
-                DAY, DAY, self.ocp_provider_uuid, self.report_period.id, self.cost_model.uuid
+                DAY, DAY, uuid.UUID(str(self.ocp_provider_uuid)), self.report_period.id, self.cost_model.uuid
             )
             return {
                 row.metric: row
