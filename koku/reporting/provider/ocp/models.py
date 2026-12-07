@@ -1119,6 +1119,12 @@ class RatesToUsage(models.Model):
     cost_model_rate_type = models.TextField(null=True)
     monthly_cost_type = models.TextField(null=True)
     calculated_cost = models.DecimalField(max_digits=33, decimal_places=15, null=True)
+    # Metering (COST-7529): the rate's metric, the quantity it was applied to (in the metric's unit,
+    # see api.metrics.constants label_measurement_unit) and the rate as entered in the price list.
+    # calculated_cost = metered_quantity * rate_value on rows of a rate; NULL on distributed and markup rows.
+    metric = models.TextField(null=True)
+    metered_quantity = models.DecimalField(max_digits=33, decimal_places=15, null=True)
+    rate_value = models.DecimalField(max_digits=33, decimal_places=15, null=True)
     distributed_cost = models.DecimalField(max_digits=33, decimal_places=15, null=True)
     cost_category = models.ForeignKey("OpenshiftCostCategory", on_delete=models.CASCADE, null=True)
     labels = JSONField(null=True)
@@ -1179,6 +1185,9 @@ class OCPCostUIBreakDownP(models.Model):
     cost_model_rate_type = models.TextField(null=True)
     cost_value = models.DecimalField(max_digits=33, decimal_places=15, null=True)
     distributed_cost = models.DecimalField(max_digits=33, decimal_places=15, null=True)
+    # Metering (COST-7529): set on per-rate leaves only; inner nodes mix units.
+    metric = models.TextField(null=True)
+    metered_quantity = models.DecimalField(max_digits=33, decimal_places=15, null=True)
     raw_currency = models.TextField(null=True)
     # path/parent_path are built by concatenating up to 2 k8s names (max 253 chars each,
     # see rates_to_usage.namespace/node) plus a custom_name (max 50) and fixed segment
