@@ -35,18 +35,30 @@ def billing_months(start_date, end_date):
     return [month_start.replace(day=1) for month_start, _ in DateHelper().list_month_tuples(start_date, end_date)]
 
 
-def cost_model_run_months(start_date, end_date):
+def distributes_previous_month(start_date, end_date):
+    """Whether a cost model run for [start_date, end_date] starting now distributes the previous month.
+
+    On the 2nd, a run whose range covers the current month also runs the full-month GPU
+    distribution of the whole previous month (OCPReportDBAccessor.populate_distributed_cost_sql,
+    requires_full_month; COST-8586). The task decides this once, before it takes its locks, and
+    passes the decision down, so a run that crosses midnight or is deferred to a later day still
+    does exactly what it locked for.
+    """
+    dh = DateHelper()
+    return dh.now_utc.day == 2 and dh.this_month_start.date() in billing_months(start_date, end_date)
+
+
+def cost_model_run_months(start_date, end_date, previous_month_distribution=False):
     """Billing months a cost model run for [start_date, end_date] writes, in order.
 
-    Its own months, plus the previous month on the 2nd when the range covers the current month:
-    the full-month GPU distribution of such a run covers the whole previous month
-    (OCPReportDBAccessor.populate_distributed_cost_sql, requires_full_month; COST-8586), so the run
-    must hold that month's lock too.
+    Its own months, plus the previous month when the run distributes it
+    (``previous_month_distribution``, see ``distributes_previous_month``) and its range covers
+    the current month.
     """
     months = billing_months(start_date, end_date)
     dh = DateHelper()
     previous = dh.last_month_start.date()
-    if dh.now_utc.day == 2 and dh.this_month_start.date() in months and previous not in months:
+    if previous_month_distribution and dh.this_month_start.date() in months and previous not in months:
         months.insert(0, previous)
     return months
 

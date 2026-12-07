@@ -73,13 +73,15 @@ class CostModelCostUpdater:
         if self._provider.type in (Provider.PROVIDER_GCP, Provider.PROVIDER_GCP_LOCAL):
             return GCPCostModelCostUpdater(self._schema, self._provider)
 
-    def update_cost_model_costs(self, start_date=None, end_date=None):
+    def update_cost_model_costs(self, start_date=None, end_date=None, previous_month_distribution=None):
         """
         Update usage charge information.
 
         Args:
             start_date (String) - Start date of range to update derived cost.
             end_date (String) - End date of range to update derived cost.
+            previous_month_distribution (bool) - Whether a current-month range also runs the previous
+                month's full-month distributions (OCP); None decides by the day of the month.
 
         Returns:
             None
@@ -90,7 +92,9 @@ class CostModelCostUpdater:
             start_date = dh.this_month_start.date()
         if end_date is None:
             end_date = dh.today.date()
-        summary_range = SummaryRangeConfig(start_date=start_date, end_date=end_date)
+        summary_range = SummaryRangeConfig(
+            start_date=start_date, end_date=end_date, previous_month_distribution=previous_month_distribution
+        )
         if self._updater:
             self._updater.update_summary_cost_model_costs(summary_range)
             invalidate_view_cache_for_tenant_and_source_type(self._schema, self._provider.type)

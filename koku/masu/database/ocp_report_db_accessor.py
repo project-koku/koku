@@ -937,7 +937,11 @@ AND (month = {{month_no_zero}} OR month = {{month}})
         }
 
         table_name = self._table_map["line_item_daily_summary"]
-        dh = DateHelper()
+        # Whether a current-month run also distributes the previous month: decided by the
+        # update_cost_model_costs task when it takes its locks; otherwise on the 2nd.
+        distributes_previous_month = summary_range.previous_month_distribution
+        if distributes_previous_month is None:
+            distributes_previous_month = DateHelper().now_utc.day == 2
         # Per-rate SQL shares denominator/namespace_usage temp tables (Option B).
         if use_rtu and (
             report_period_for_temp_tables := self.report_periods_for_provider_uuid(
@@ -964,8 +968,8 @@ AND (month = {{month_no_zero}} OR month = {{month}})
             # Handle distributions that require full month data
             if config.requires_full_month:
                 if summary_range.is_current_month:
-                    # Trigger distribution for previous month on the second of the current month
-                    if dh.now_utc.day == 2:
+                    # Distribution for the previous month, on the second of the current month
+                    if distributes_previous_month:
                         if OCPUsageLineItemDailySummary.objects.filter(
                             source_uuid=provider_uuid,
                             usage_start__gte=summary_range.start_of_previous_month,

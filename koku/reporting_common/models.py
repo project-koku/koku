@@ -266,6 +266,11 @@ class DelayedCeleryTasks(models.Model):
         elif existing_end:
             merged["end_date"] = str(existing_end)
 
+        # A deferred cost model update that was to distribute the previous month must still do it
+        # when other triggers merge into its row (defer_busy_cost_model_update).
+        if existing_kwargs.get("previous_month_distribution"):
+            merged["previous_month_distribution"] = True
+
         return merged
 
     @staticmethod

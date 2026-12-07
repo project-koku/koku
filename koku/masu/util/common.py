@@ -575,6 +575,13 @@ class SummaryRangeConfig(BaseModel):
         "one entry per run with cost_model_rate_type, start_date, end_date and report_period_id. "
         "Set by OCPReportDBAccessor.populate_distributed_cost_sql.",
     )
+    previous_month_distribution: bool | None = Field(
+        default=None,
+        description="Whether a current-month range also runs the previous month's full-month distributions "
+        "(GPU unallocated). Decided once by the update_cost_model_costs task, which holds the previous "
+        "month's lock for it; None falls back to the day of the month when the distribution runs.",
+    )
+
 
     @field_validator("start_date", "end_date", mode="before")
     @classmethod
@@ -643,5 +650,8 @@ class SummaryRangeConfig(BaseModel):
         """
         for start, end in DateHelper().list_month_tuples(self.summary_start, self.summary_end):
             yield SummaryRangeConfig(
-                start_date=start, end_date=end, summarize_previous_month=self.summarize_previous_month
+                start_date=start,
+                end_date=end,
+                summarize_previous_month=self.summarize_previous_month,
+                previous_month_distribution=self.previous_month_distribution,
             )

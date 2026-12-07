@@ -63,6 +63,7 @@ from masu.processor._tasks.remove_expired import _remove_expired_data
 from masu.processor._tasks.remove_expired import _remove_expired_trino_partitions
 from masu.processor.cost_model_cost_updater import CostModelCostUpdater
 from masu.processor.cost_model_run_lock import cost_model_run_months
+from masu.processor.cost_model_run_lock import distributes_previous_month
 from masu.processor.cost_model_run_lock import provider_month_locks
 from masu.processor.ocp.ocp_cloud_parquet_summary_updater import DELETE_TABLE
 from masu.processor.ocp.ocp_cloud_parquet_summary_updater import TRUNCATE_TABLE
@@ -322,7 +323,9 @@ def delayed_update_cost_model_costs(schema_name, provider_uuid, start_date, end_
             row.delete()
 
 
-def defer_busy_cost_model_update(schema_name, provider_uuid, start_date, end_date, queue_name, tracing_id=None):
+def defer_busy_cost_model_update(
+    schema_name, provider_uuid, start_date, end_date, queue_name, tracing_id=None, previous_month_distribution=False
+):
     """Hand a cost model update whose provider-month lock is busy to the delayed tasks.
 
     Uses the same rows as ``delayed_update_cost_model_costs`` (one per provider and
@@ -331,13 +334,20 @@ def defer_busy_cost_model_update(schema_name, provider_uuid, start_date, end_dat
     (``keep_earlier_deadline``), so a stream of triggers cannot postpone that run.
     The row is always stored, also when task delays are disabled: firing it at once
     would only meet the same busy lock again.
+
+    A run that was to distribute the previous month (``previous_month_distribution``) passes
+    that on in its current-month row, so the successor still does it when it fires after the
+    2nd; the row keeps it through later merges (``DelayedCeleryTasks``).
     """
+    this_month = DateHelper().this_month_start.date()
     for month_start, month_end in DateHelper().list_month_tuples(to_date(start_date), to_date(end_date)):
         task_kwargs = {
             "start_date": str(month_start),
             "end_date": str(month_end),
             "queue_name": queue_name,
         }
+        if previous_month_distribution and month_start.replace(day=1) == this_month:
+            task_kwargs["previous_month_distribution"] = True
         if tracing_id is not None:
             task_kwargs["tracing_id"] = str(tracing_id)
         DelayedCeleryTasks.create_or_reset_timeout(
@@ -1335,6 +1345,7 @@ def update_cost_model_costs(  # noqa: C901
     queue_name=None,
     synchronous=False,
     tracing_id=None,
+    previous_month_distribution=None,
 ):
     """Update usage charge information.
 
@@ -1343,6 +1354,8 @@ def update_cost_model_costs(  # noqa: C901
         provider_uuid (str) The provider uuid.
         start_date (str, Optional) - Start date of range to update derived cost.
         end_date (str, Optional) - End date of range to update derived cost.
+        previous_month_distribution (bool, Optional) - Whether the run also distributes the previous
+            month (full-month GPU distribution). None: decided when the run takes its locks.
 
     Returns
         None
@@ -1397,6 +1410,7 @@ def update_cost_model_costs(  # noqa: C901
                 queue_name=queue_name,
                 synchronous=synchronous,
                 tracing_id=tracing_id,
+                previous_month_distribution=previous_month_distribution,
             ).apply_async(queue=queue_name or fallback_queue)
             return
         worker_cache.lock_single_task(task_name, cache_args, timeout=timeout)
@@ -1420,13 +1434,21 @@ def update_cost_model_costs(  # noqa: C901
             dh = DateHelper()
             run_start = to_date(start_date) if start_date else dh.this_month_start.date()
             run_end = to_date(end_date) if end_date else dh.today.date()
-            run_lock = provider_month_locks(provider_uuid, cost_model_run_months(run_start, run_end))
+            # Decided once, before locking: the run then distributes the previous month exactly when
+            # it holds that month's lock, even if it crosses midnight or is deferred to a later day.
+            if previous_month_distribution is None:
+                previous_month_distribution = distributes_previous_month(run_start, run_end)
+            run_lock = provider_month_locks(
+                provider_uuid, cost_model_run_months(run_start, run_end, previous_month_distribution)
+            )
         else:
             run_lock = nullcontext(True)
         with run_lock as acquired:
             if acquired:
                 if updater := CostModelCostUpdater(schema_name, provider_uuid, tracing_id):
-                    updater.update_cost_model_costs(start_date, end_date)
+                    updater.update_cost_model_costs(
+                        start_date, end_date, previous_month_distribution=previous_month_distribution
+                    )
                 if provider := Provider.objects.filter(uuid=provider_uuid).first():
                     provider.set_data_updated_timestamp()
             else:
@@ -1440,6 +1462,7 @@ def update_cost_model_costs(  # noqa: C901
                     run_end,
                     queue_name or get_customer_queue(schema_name, CostModelQueue),
                     tracing_id=tracing_id,
+                    previous_month_distribution=previous_month_distribution,
                 )
     except Exception as ex:
         if not synchronous:
