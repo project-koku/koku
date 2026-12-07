@@ -7099,6 +7099,497 @@ data:
           ],
           "title": "Upload Announcement Consumer Lag",
           "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 184
+          },
+          "id": 10005,
+          "panels": [],
+          "title": "Celery Task Duration",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${Datasource}"
+          },
+          "description": "Completed task attempts per second. Retries are counted as separate attempts. This counter is not filtered by customer schema.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 30,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "displayName": "",
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "ops",
+              "decimals": 2
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 185
+          },
+          "id": 10006,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "8.5.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${Datasource}"
+              },
+              "expr": "sum by (task_name, queue_class, outcome) (rate(koku_celery_task_executions_total{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\"}[$__rate_interval]))",
+              "legendFormat": "{{task_name}} / {{queue_class}} / {{outcome}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Task execution rate by outcome",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${Datasource}"
+          },
+          "description": "Per-attempt p50, p95, and p99 duration by task and queue class.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 30,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "line+area"
+                }
+              },
+              "displayName": "",
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 60
+                  },
+                  {
+                    "color": "red",
+                    "value": 300
+                  }
+                ]
+              },
+              "unit": "s",
+              "decimals": 2
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 185
+          },
+          "id": 10007,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "8.5.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${Datasource}"
+              },
+              "expr": "histogram_quantile(0.50, sum by (le, task_name, queue_class) (rate(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\"}[$__rate_interval])))",
+              "legendFormat": "p50 {{task_name}} / {{queue_class}}",
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${Datasource}"
+              },
+              "expr": "histogram_quantile(0.95, sum by (le, task_name, queue_class) (rate(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\"}[$__rate_interval])))",
+              "legendFormat": "p95 {{task_name}} / {{queue_class}}",
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${Datasource}"
+              },
+              "expr": "histogram_quantile(0.99, sum by (le, task_name, queue_class) (rate(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\"}[$__rate_interval])))",
+              "legendFormat": "p99 {{task_name}} / {{queue_class}}",
+              "refId": "C"
+            }
+          ],
+          "title": "Task duration percentiles",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${Datasource}"
+          },
+          "description": "Classic Prometheus histogram buckets rendered as a heatmap.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 30,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "displayName": "",
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 0,
+            "y": 193
+          },
+          "id": 10008,
+          "options": {
+            "calculate": false,
+            "color": {
+              "mode": "scheme",
+              "scheme": "Spectral"
+            },
+            "legend": {
+              "show": true
+            },
+            "tooltip": {
+              "show": true,
+              "yHistogram": true
+            }
+          },
+          "pluginVersion": "8.5.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${Datasource}"
+              },
+              "expr": "sum by (le) (rate(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\"}[$__rate_interval]))",
+              "format": "heatmap",
+              "legendFormat": "{{le}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Task duration distribution over time",
+          "type": "heatmap"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${Datasource}"
+          },
+          "description": "Estimated number of task attempts over 10 minutes during the last five minutes.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 30,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "auto",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "displayName": "",
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "short",
+              "decimals": 2
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 12,
+            "y": 193
+          },
+          "id": 10009,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "8.5.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${Datasource}"
+              },
+              "expr": "sum by (task_name, queue_class) (increase(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\", le=\"+Inf\"}[5m])) - sum by (task_name, queue_class) (increase(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\", le=\"600.0\"}[5m]))",
+              "legendFormat": "{{task_name}} / {{queue_class}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Long task attempts (>10 minutes)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${Datasource}"
+          },
+          "description": "Customer schema p95 duration by task. XL and penalty routes expose raw schema names; other executions are grouped as `other`.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": false
+              },
+              "decimals": 2,
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 202
+          },
+          "id": 10010,
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "sortBy": [
+              {
+                "displayName": "Value",
+                "desc": true
+              }
+            ]
+          },
+          "pluginVersion": "8.5.2",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${Datasource}"
+              },
+              "expr": "histogram_quantile(0.95, sum by (le, task_name, customer_schema) (rate(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\", task_name=~\"$task_name\", queue_class=~\"$queue_class\", customer_schema=~\"$customer_schema\"}[$__rate_interval])))",
+              "format": "table",
+              "instant": true,
+              "legendFormat": "{{task_name}} / {{customer_schema}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Customer schema p95 duration by task",
+          "type": "table"
+        },
+        {
+          "gridPos": {
+            "h": 4,
+            "w": 24,
+            "x": 0,
+            "y": 211
+          },
+          "id": 10011,
+          "options": {
+            "content": "Per-attempt records include `task_id`, `task_name`, duration, outcome, retries, worker, queue class, and customer schema. Search the `task_id` or `task_name` fields in Kibana Discover after opening the appropriate environment: [Production Kibana](https://kibana.apps.crcp01ue1.o9m8.p1.openshiftapps.com/app/kibana#/discover) | [Stage Kibana](https://kibana.apps.crcs02ue1.urby.p1.openshiftapps.com/app/kibana#/discover). Task IDs are log fields rather than Prometheus labels. Queue backlog charts remain in the Celery section above.",
+            "mode": "markdown"
+          },
+          "title": "Per-attempt task logs",
+          "type": "text"
         }
       ],
       "refresh": "",
@@ -7174,6 +7665,87 @@ data:
             "query": {
               "query": "label_values(rdsosmetrics_cpuUtilization_user{exported_instance=~\"cost-management-.*|koku-.*\"}, exported_instance)",
               "refId": "db_instance"
+            },
+            "refresh": 1,
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "current": {
+              "selected": true,
+              "text": "All",
+              "value": "$__all"
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${Datasource}"
+            },
+            "definition": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\"}, task_name)",
+            "hide": 0,
+            "includeAll": true,
+            "allValue": ".*",
+            "label": "Celery task",
+            "multi": true,
+            "name": "task_name",
+            "options": [],
+            "query": {
+              "query": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\"}, task_name)",
+              "refId": "StandardVariableQuery"
+            },
+            "refresh": 1,
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "current": {
+              "selected": true,
+              "text": "All",
+              "value": "$__all"
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${Datasource}"
+            },
+            "definition": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\",task_name=~\"$task_name\"}, queue_class)",
+            "hide": 0,
+            "includeAll": true,
+            "allValue": ".*",
+            "label": "Queue class",
+            "multi": true,
+            "name": "queue_class",
+            "options": [],
+            "query": {
+              "query": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\",task_name=~\"$task_name\"}, queue_class)",
+              "refId": "StandardVariableQuery"
+            },
+            "refresh": 1,
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "current": {
+              "selected": true,
+              "text": "All",
+              "value": "$__all"
+            },
+            "datasource": {
+              "type": "prometheus",
+              "uid": "${Datasource}"
+            },
+            "definition": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\",task_name=~\"$task_name\",queue_class=~\"$queue_class\"}, customer_schema)",
+            "hide": 0,
+            "includeAll": true,
+            "allValue": ".*",
+            "label": "Customer schema",
+            "multi": true,
+            "name": "customer_schema",
+            "options": [],
+            "query": {
+              "query": "label_values(koku_celery_task_duration_seconds_bucket{namespace=~\"$namespace\",task_name=~\"$task_name\",queue_class=~\"$queue_class\"}, customer_schema)",
+              "refId": "StandardVariableQuery"
             },
             "refresh": 1,
             "skipUrlSync": false,
