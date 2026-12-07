@@ -582,7 +582,6 @@ class SummaryRangeConfig(BaseModel):
         "month's lock for it; None falls back to the day of the month when the distribution runs.",
     )
 
-
     @field_validator("start_date", "end_date", mode="before")
     @classmethod
     def parse_date_string(cls, value: datetime.datetime | date | str) -> date:

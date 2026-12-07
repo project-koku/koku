@@ -62,6 +62,7 @@ from masu.processor._tasks.process import _process_report_file
 from masu.processor._tasks.remove_expired import _remove_expired_data
 from masu.processor._tasks.remove_expired import _remove_expired_trino_partitions
 from masu.processor.cost_model_cost_updater import CostModelCostUpdater
+from masu.processor.cost_model_run_lock import billing_months
 from masu.processor.cost_model_run_lock import cost_model_run_months
 from masu.processor.cost_model_run_lock import distributes_previous_month
 from masu.processor.cost_model_run_lock import provider_month_locks
