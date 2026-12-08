@@ -168,7 +168,8 @@ LABEL summary="$SUMMARY" \
     com.redhat.component="python3.12-docker" \
     name="$IMAGE_NAME" \
     version="1" \
-    maintainer="Red Hat Cost Management Services <cost-mgmt@redhat.com>"
+    maintainer="Red Hat Cost Management Services <cost-mgmt@redhat.com>" \
+    cpe="cpe:/a:redhat:cost_management_on_premise:1::el9"
 
 # Set the default CMD.
 CMD ["./scripts/entrypoint.sh"]
