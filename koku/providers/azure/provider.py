@@ -3,6 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 """Azure provider."""
+import logging
+import random
+import time
+
 from azure.core.exceptions import AzureError
 from azure.core.exceptions import ClientAuthenticationError
 from azure.core.exceptions import HttpResponseError
@@ -14,10 +18,17 @@ from ..provider_errors import ProviderErrors
 from ..provider_interface import ProviderInterface
 from .client import AzureClientFactory
 from api.common import error_obj
+from api.common import log_json
 from api.models import Provider
 from masu.external.downloader.azure.azure_service import AzureCostReportNotFound
 from masu.external.downloader.azure.azure_service import AzureService
 from masu.external.downloader.azure.azure_service import AzureServiceError
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
+
+LOG = logging.getLogger(__name__)
+
+_AZURE_STATUS_MAX_RETRIES = 3
+_AZURE_STATUS_RETRY_BACKOFF_MAX = 4
 
 
 class AzureProvider(ProviderInterface):
@@ -66,6 +77,35 @@ class AzureProvider(ProviderInterface):
         if not resource_group and not storage_account and not subscription_id and not scope:
             message = ProviderErrors.AZURE_MISSING_ALL_PATCH_VALUES_MESSAGE
             raise ValidationError(error_obj(key, message))
+
+    @staticmethod
+    def _describe_cost_management_exports_with_retry(azure_service: AzureService) -> list[dict]:
+        """Retry only transient Cost Management authorization failures during source status checks."""
+        for retry in range(_AZURE_STATUS_MAX_RETRIES + 1):
+            try:
+                return azure_service.describe_cost_management_exports()
+            except ReportDownloaderRetryableError:
+                if retry == _AZURE_STATUS_MAX_RETRIES:
+                    LOG.error(
+                        log_json(
+                            msg="Azure Cost Management source status check failed after retries",
+                            context={"max_retries": _AZURE_STATUS_MAX_RETRIES},
+                        )
+                    )
+                    raise
+
+                delay = min(2**retry, _AZURE_STATUS_RETRY_BACKOFF_MAX) + random.uniform(0, 1)
+                LOG.warning(
+                    log_json(
+                        msg="Retrying Azure Cost Management source status check after transient authorization error",
+                        context={
+                            "retry": retry + 1,
+                            "max_retries": _AZURE_STATUS_MAX_RETRIES,
+                            "backoff_seconds": delay,
+                        },
+                    )
+                )
+                time.sleep(delay)
 
     def cost_usage_source_is_reachable(self, credentials, data_source):
         """
@@ -123,7 +163,7 @@ class AzureProvider(ProviderInterface):
                 scope=scope,
                 export_name=export_name,
             )
-            if azure_service and not azure_service.describe_cost_management_exports():
+            if azure_service and not self._describe_cost_management_exports_with_retry(azure_service):
                 key = ProviderErrors.AZURE_NO_REPORT_FOUND
                 message = ProviderErrors.AZURE_MISSING_EXPORT_MESSAGE
                 raise ValidationError(error_obj(key, message))
@@ -136,6 +176,7 @@ class AzureProvider(ProviderInterface):
             AzureError,
             AzureServiceError,
             HttpResponseError,
+            ReportDownloaderRetryableError,
             TypeError,
             ValueError,
         ) as exc:

@@ -718,6 +718,10 @@ This document provides a comprehensive map of all Celery tasks used in the Koku 
 
 **Description**: Scheduled task that pushes source status updates.
 
+**Retry behavior**:
+- Azure source validation retries transient Cost Management authorization failures (`401` with code `S2S17001`) up to three times using exponential backoff with jitter (maximum base delay: four seconds).
+- If retries are exhausted, validation follows the existing unavailable-status path; other Azure errors are not retried.
+
 **Workflow**:
 1. Retrieves all sources with source_id
 2. Pushes status update for each source via `SourceStatus`

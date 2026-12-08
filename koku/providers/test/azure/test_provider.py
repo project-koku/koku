@@ -12,6 +12,7 @@ from faker import Faker
 from rest_framework.serializers import ValidationError
 
 from masu.external.downloader.azure.azure_service import AzureCostReportNotFound
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from providers.azure.provider import AzureProvider
 from providers.provider_errors import ProviderErrors
 
@@ -69,6 +70,85 @@ class AzureProviderTestCase(TestCase):
             MockHelper.return_value.describe_cost_management_exports.return_value = ["report1"]
             obj = AzureProvider()
             self.assertTrue(obj.cost_usage_source_is_reachable(credentials, source_name))
+
+    def test_cost_usage_source_retries_transient_cost_management_error(self):
+        """Retry only transient Azure Cost Management authorization errors."""
+        credentials = {
+            "subscription_id": FAKE.uuid4(),
+            "tenant_id": FAKE.uuid4(),
+            "client_id": FAKE.uuid4(),
+            "client_secret": "sensitive-client-secret",
+        }
+        source_name = {"resource_group": FAKE.word(), "storage_account": FAKE.word()}
+        retryable_error = ReportDownloaderRetryableError("Azure Cost Management returned transient 401 error S2S17001")
+
+        with (
+            patch("providers.azure.provider.AzureService") as mock_service_class,
+            patch("time.sleep") as mock_sleep,
+            patch("random.uniform", return_value=0.5),
+        ):
+            mock_service_class.return_value.describe_cost_management_exports.side_effect = [
+                retryable_error,
+                retryable_error,
+                [{"name": "report1"}],
+            ]
+
+            with self.assertLogs("providers.azure.provider", level="WARNING") as captured_logs:
+                self.assertTrue(AzureProvider().cost_usage_source_is_reachable(credentials, source_name))
+
+        self.assertEqual(mock_service_class.return_value.describe_cost_management_exports.call_count, 3)
+        self.assertEqual([call.args[0] for call in mock_sleep.call_args_list], [1.5, 2.5])
+        self.assertEqual(len(captured_logs.output), 2)
+        self.assertNotIn(credentials["client_secret"], "\n".join(captured_logs.output))
+
+    def test_cost_usage_source_exhausted_retry_raises_validation_error(self):
+        """Stop after the bounded retry count and preserve Azure validation handling."""
+        credentials = {
+            "subscription_id": FAKE.uuid4(),
+            "tenant_id": FAKE.uuid4(),
+            "client_id": FAKE.uuid4(),
+            "client_secret": "sensitive-client-secret",
+        }
+        source_name = {"resource_group": FAKE.word(), "storage_account": FAKE.word()}
+        retryable_error = ReportDownloaderRetryableError("Azure Cost Management returned transient 401 error S2S17001")
+
+        with (
+            patch("providers.azure.provider.AzureService") as mock_service_class,
+            patch("time.sleep") as mock_sleep,
+            patch("random.uniform", return_value=0.5),
+        ):
+            mock_service_class.return_value.describe_cost_management_exports.side_effect = retryable_error
+
+            with self.assertLogs("providers.azure.provider", level="ERROR") as captured_logs:
+                with self.assertRaisesRegex(ValidationError, "S2S17001"):
+                    AzureProvider().cost_usage_source_is_reachable(credentials, source_name)
+
+        self.assertEqual(mock_service_class.return_value.describe_cost_management_exports.call_count, 4)
+        self.assertEqual([call.args[0] for call in mock_sleep.call_args_list], [1.5, 2.5, 4.5])
+        self.assertEqual(len(captured_logs.output), 1)
+        self.assertNotIn(credentials["client_secret"], "\n".join(captured_logs.output))
+
+    def test_cost_usage_source_does_not_retry_non_retryable_error(self):
+        """Do not retry unrelated Azure failures."""
+        credentials = {
+            "subscription_id": FAKE.uuid4(),
+            "tenant_id": FAKE.uuid4(),
+            "client_id": FAKE.uuid4(),
+            "client_secret": FAKE.word(),
+        }
+        source_name = {"resource_group": FAKE.word(), "storage_account": FAKE.word()}
+
+        with (
+            patch("providers.azure.provider.AzureService") as mock_service_class,
+            patch("time.sleep") as mock_sleep,
+        ):
+            mock_service_class.return_value.describe_cost_management_exports.side_effect = AzureError("non-transient")
+
+            with self.assertRaises(ValidationError):
+                AzureProvider().cost_usage_source_is_reachable(credentials, source_name)
+
+        mock_service_class.return_value.describe_cost_management_exports.assert_called_once_with()
+        mock_sleep.assert_not_called()
 
     @patch("providers.azure.provider.AzureService", side_effect=AzureError("test exception"))
     def test_cost_usage_source_is_reachable_exception(self, _):
@@ -196,11 +276,16 @@ class AzureProviderTestCase(TestCase):
         }
         source_name = {"resource_group": FAKE.word(), "storage_account": FAKE.word()}
 
-        with patch("providers.azure.provider.AzureService") as MockHelper:
+        with (
+            patch("providers.azure.provider.AzureService") as MockHelper,
+            patch("time.sleep") as mock_sleep,
+        ):
             MockHelper.return_value.describe_cost_management_exports.return_value = []
             azure_provider = AzureProvider()
             with self.assertRaises(ValidationError):
                 azure_provider.cost_usage_source_is_reachable(credentials, source_name)
+            MockHelper.return_value.describe_cost_management_exports.assert_called_once_with()
+            mock_sleep.assert_not_called()
 
     @patch("providers.azure.provider.AzureClientFactory")
     def test_cost_usage_source_reachable_no_auth_cost_export(self, _):
