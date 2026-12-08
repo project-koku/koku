@@ -60,11 +60,15 @@
         },
         {
             "matchManagers": [
+                "dockerfile",
                 "custom.regex"
             ],
             "matchPackageNames": [
+                "registry.access.redhat.com/ubi9/ubi",
                 "registry.access.redhat.com/ubi9/nginx-124"
             ],
+            "groupName": "UBI 9 images",
+            "groupSlug": "ubi9-images",
             "addLabels": [
                 "smoke-tests"
             ]
