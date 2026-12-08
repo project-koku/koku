@@ -141,9 +141,8 @@ and production. No new flag; the legacy path is untouched.
 ## Open questions
 
 1. Capacity for storage, GPU and VMs: needed per leaf, or CPU and memory only?
-2. Monthly rates for objects present part of a month (a node added on the 20th): the quantity
-   follows the existing amortization (days present / days in month); confirm that is what a billing
-   tool expects.
+2. ~~Monthly rates for objects present part of a month~~ Decided 2026-12-08: keep the existing
+   proration. A node added on the 20th of a 30-day month meters 11/30 node-months, matching its cost.
 3. Tiered rates: the API accepts several tiers with usage ranges, but both cost paths charge only the
    first tier's value (`cost_model_db_accessor.py` on the legacy path, `extract_default_rate` in
    `rate_sync.py` for price list rates). Metering follows the calculation (one row per meter, the
