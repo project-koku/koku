@@ -443,6 +443,100 @@ def record_report_status(manifest_id, file_name, tracing_id, context={}):
 
 
 @celery_app.task(
+    name="masu.processor.tasks.retry_report_manifest_discovery",
+    queue=DEFAULT,
+    bind=True,
+    autoretry_for=(ReportDownloaderRetryableError,),
+    max_retries=settings.MAX_UPDATE_RETRIES,
+    retry_backoff=True,
+    retry_backoff_max=600,
+    retry_jitter=True,
+)
+def retry_report_manifest_discovery(
+    self,
+    provider_uuid,
+    report_month,
+    queue_name=None,
+    ingress_reports=None,
+    ingress_report_uuid=None,
+    summarize_reports=True,
+):
+    """Retry transient provider/month manifest discovery without rescanning other providers."""
+    provider = Provider.objects.filter(uuid=provider_uuid).first()
+    if not provider:
+        LOG.warning(
+            log_json(
+                provider_uuid,
+                msg="Skipping Azure Cost Management manifest retry because the provider no longer exists",
+                provider_uuid=provider_uuid,
+                report_month=report_month,
+            )
+        )
+        return
+
+    account = dict(provider.account)
+    account["report_month"] = parser.parse(report_month).date()
+
+    # Import at call time: orchestrator imports tasks from this module.
+    from masu.processor.orchestrator import Orchestrator
+
+    orchestrator = Orchestrator(
+        provider_uuid=provider_uuid,
+        provider_type=provider.type,
+        queue_name=queue_name,
+        ingress_reports=ingress_reports,
+        ingress_report_uuid=ingress_report_uuid,
+        summarize_reports=summarize_reports,
+    )
+    context = {
+        "provider_uuid": provider_uuid,
+        "provider_type": provider.type,
+        "schema": account.get("schema_name"),
+        "report_month": report_month,
+    }
+
+    try:
+        orchestrator.start_manifest_processing(**account)
+    except ReportDownloaderRetryableError as err:
+        retries_exhausted = self.request.retries >= settings.MAX_UPDATE_RETRIES
+        if retries_exhausted:
+            LOG.error(
+                log_json(
+                    provider_uuid,
+                    msg="Azure Cost Management manifest discovery retry limit reached",
+                    context=context,
+                    attempt=self.request.retries + 2,
+                    retry=self.request.retries,
+                    max_retries=settings.MAX_UPDATE_RETRIES,
+                ),
+                exc_info=err,
+            )
+            return None
+        else:
+            LOG.warning(
+                log_json(
+                    provider_uuid,
+                    msg="Retrying Azure Cost Management manifest discovery",
+                    context=context,
+                    attempt=self.request.retries + 2,
+                    retry=self.request.retries + 1,
+                    max_retries=settings.MAX_UPDATE_RETRIES,
+                ),
+                exc_info=err,
+            )
+        raise
+
+    LOG.info(
+        log_json(
+            provider_uuid,
+            msg="Azure Cost Management manifest discovery retry succeeded",
+            context=context,
+            attempt=self.request.retries + 2,
+        )
+    )
+
+
+@celery_app.task(
     name="masu.processor.tasks.get_report_files",
     queue=DownloadQueue.DEFAULT,
     bind=True,

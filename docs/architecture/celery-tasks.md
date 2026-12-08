@@ -54,6 +54,36 @@ This document provides a comprehensive map of all Celery tasks used in the Koku 
 
 ---
 
+### `masu.processor.tasks.retry_report_manifest_discovery`
+
+**Module**: `koku/masu/processor/tasks.py`
+
+**Queue**: `DEFAULT`
+
+**Description**: Retries manifest discovery for one provider and billing month after a retryable downloader error. The polling orchestrator schedules this task when the error occurs before per-file download tasks can be created.
+
+**Key Parameters**:
+- `provider_uuid` - Provider whose manifest discovery failed
+- `report_month` - Billing month to retry
+- `queue_name` - Optional queue override for the manifest's processing tasks
+- `ingress_reports` / `ingress_report_uuid` - Optional ingress report context
+- `summarize_reports` - Whether to summarize the resulting reports
+
+**Retry Configuration**:
+- Auto-retries on `ReportDownloaderRetryableError`
+- Max retries: `settings.MAX_UPDATE_RETRIES`
+- Exponential backoff with jitter (max 600 seconds)
+- The polling task schedules the first retry after one second; the task uses Celery backoff for subsequent failures
+- Logs each retry and logs an error when retries are exhausted, then returns normally so the polling flow can continue
+- Looks up the provider when the task runs, keeping credentials out of the Celery message
+
+**Workflow**:
+1. Loads the provider's current account configuration
+2. Retries manifest discovery for the requested month
+3. Starts normal per-file processing if a manifest is found
+
+---
+
 ### `masu.processor.tasks.summarize_reports`
 
 **Module**: `koku/masu/processor/tasks.py`
@@ -1087,6 +1117,7 @@ The `get_customer_queue()` function (in `common.queues`) determines the appropri
 check_report_updates (Beat Schedule)
   └─> Orchestrator.prepare()
       └─> start_manifest_processing()
+          ├─> retry_report_manifest_discovery (on retryable manifest discovery error)
           └─> get_report_files (Download) [per file]
               └─> _get_report_files (download)
               └─> _process_report_file (convert to Parquet)
@@ -1233,6 +1264,7 @@ get_celery_queue_items.delay(task_name='masu.processor.tasks.update_summary_tabl
 ### Automatic Retries
 
 Tasks with automatic retry configuration:
+- `retry_report_manifest_discovery` - Retries retryable manifest discovery failures, including Azure Cost Management `401` responses with code `S2S17001`
 - `get_report_files` - Retries on Trino 404 errors and Azure Cost Management `401` responses with code `S2S17001`
 - `update_openshift_on_cloud` - Retries on cloud correlation errors
 - `delete_archived_data` - Retries on AWS client errors

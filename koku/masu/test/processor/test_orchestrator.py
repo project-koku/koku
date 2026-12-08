@@ -16,6 +16,7 @@ import faker
 
 from api.models import Provider
 from masu.config import Config
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.external.report_downloader import ReportDownloaderError
 from masu.processor.expired_data_remover import ExpiredDataRemover
 from masu.processor.orchestrator import check_currently_processing
@@ -151,6 +152,45 @@ class OrchestratorTest(MasuTestCase):
         orchestrator.prepare()
         mock_task.assert_called()
         mock_account_alias_updater.assert_not_called()
+
+    def test_prepare_monthly_report_sources_schedules_retry_for_retryable_error(self):
+        """Test transient manifest discovery errors are retried per provider and month."""
+        months = [date(2026, 12, 1), date(2026, 11, 1)]
+        ingress_reports = ["ingress-report"]
+        orchestrator = Orchestrator(
+            provider_uuid=self.azure_provider_uuid,
+            queue_name="priority",
+            ingress_reports=ingress_reports,
+            ingress_report_uuid="ingress-report-uuid",
+            summarize_reports=False,
+        )
+        retryable_error = ReportDownloaderRetryableError("transient authorization failure")
+
+        with (
+            patch.object(orchestrator, "get_reports", return_value=months),
+            patch.object(
+                orchestrator,
+                "start_manifest_processing",
+                side_effect=[retryable_error, ([], False)],
+            ) as mock_start_manifest_processing,
+            patch("masu.processor.orchestrator.retry_report_manifest_discovery.apply_async") as mock_retry,
+            self.assertLogs("masu.processor.orchestrator", level="WARNING") as captured_logs,
+        ):
+            orchestrator.prepare_monthly_report_sources(self.azure_provider)
+
+        mock_retry.assert_called_once_with(
+            args=(str(self.azure_provider.uuid), months[0].isoformat()),
+            kwargs={
+                "queue_name": "priority",
+                "ingress_reports": ingress_reports,
+                "ingress_report_uuid": "ingress-report-uuid",
+                "summarize_reports": False,
+            },
+            countdown=1,
+        )
+        self.assertEqual(mock_start_manifest_processing.call_count, 2)
+        self.assertEqual(mock_start_manifest_processing.call_args_list[1].kwargs["report_month"], months[1])
+        self.assertIn("Scheduling retry for transient report manifest discovery failure", captured_logs.output[0])
 
     @patch("masu.processor.worker_cache.CELERY_INSPECT")
     @patch("masu.processor.orchestrator.update_account_aliases")
