@@ -180,7 +180,9 @@ class OnPremUploadTests(TestCase):
 
     def test_staged_job_never_uses_legacy_cross_org_fallback_for_direct_upload(self):
         with TemporaryDirectory() as tmp, patch.object(
-            processing, "is_feature_flag_enabled_by_schema", return_value=True
+            processing,
+            "is_feature_flag_enabled_by_schema",
+            side_effect=AssertionError("A direct upload must never consult the cross-org flag."),
         ) as feature_flag:
             report = Path(tmp, "report.tar.gz")
             report.write_bytes(make_report("foreign-cluster"))
