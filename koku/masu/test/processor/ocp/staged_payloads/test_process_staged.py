@@ -147,6 +147,21 @@ class ProcessStagedIngressTests(MasuTestCase):
         row.refresh_from_db()
         self.assertEqual(row.state, IngressStagingState.PROCESSED)
 
+    def test_direct_upload_retains_org_scope_during_extract(self):
+        row = self._pending_row("direct-upload", payload={"onprem_direct_upload": True})
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch("masu.processor.ocp.staged_payloads.process_staged.download_staged_tarball") as download,
+            patch.object(processing, "extract_payload", return_value=(None, "manifest-uuid")) as extract,
+        ):
+            download.return_value = Path(temp_dir, "report.tar.gz")
+            download.return_value.touch()
+            process_staged_ingress_payload(row.request_id)
+
+        extract.assert_called_once()
+        self.assertEqual(extract.call_args.args[3]["org_id"], row.org_id)
+        self.assertIs(extract.call_args.args[3]["onprem_direct_upload"], True)
+
     def test_extract_enqueues_line_items_on_customer_ocp_queue(self):
         """Test that extract hands line items to the customer OCP queue."""
         request_id = "enqueue-lines"

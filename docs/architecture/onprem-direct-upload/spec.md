@@ -18,7 +18,7 @@ The Koku [OpenAPI document](../../specs/openapi.json) describes this operation u
 
 Enable the route only when both `ONPREM` and `ONPREM_DIRECT_UPLOAD` are true. The latter defaults to false. A dedicated Koku deployment can enable it after the operator provides an internal Service with inbound traffic restricted to the authenticated Envoy gateway. Koku accepts the gateway-issued identity on this route without a user entitlement or an RBAC call. Upload access is org-wide for registered sources. Source registration and role enforcement stay on the existing Sources API.
 
-The archive uses flat regular files with a single `manifest.json`. CMMO writes this layout with its [tar writer](https://github.com/project-koku/koku-metrics-operator/blob/b4fb40ac2bf4bbcb33ae6af2363f3198fa400081/internal/packaging/packaging.go#L213-L275). The validation step inspects the archive without extracting report files.
+The archive uses flat regular files with a single `manifest.json`. CMMO writes this layout with its [tar writer](https://github.com/project-koku/koku-metrics-operator/blob/b4fb40ac2bf4bbcb33ae6af2363f3198fa400081/internal/packaging/packaging.go#L213-L275). The validation step inspects the archive without extracting report files. A declared report interval is limited to 366 days to bound the worker's per-day metadata calculation.
 
 ## Acceptance criteria
 

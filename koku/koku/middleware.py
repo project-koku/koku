@@ -67,7 +67,10 @@ def is_no_auth(request):
     # - source_types: sources-compatible endpoint
     no_auth_list = ["/status", "openapi.json", "application_types", "source_types"]
     no_auth = any(no_auth_path in request.path for no_auth_path in no_auth_list)
-    return no_auth or MASU or SOURCES
+    # The direct upload view validates the gateway identity and uses the public
+    # Sources table. The other customer API routes continue through RBAC.
+    upload = settings.ONPREM and settings.ONPREM_DIRECT_UPLOAD and request.path_info == settings.ONPREM_UPLOAD_PATH
+    return no_auth or upload or MASU or SOURCES
 
 
 # Paths that stay open without MASU_ADMIN_TOKEN when the on-prem gate is active.
