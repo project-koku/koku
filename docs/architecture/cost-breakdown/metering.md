@@ -144,7 +144,10 @@ and production. No new flag; the legacy path is untouched.
 2. Monthly rates for objects present part of a month (a node added on the 20th): the quantity
    follows the existing amortization (days present / days in month); confirm that is what a billing
    tool expects.
-3. Tiered rates, if a price list uses usage tiers: one row per tier, or the effective rate?
+3. Tiered rates: the API accepts several tiers with usage ranges, but both cost paths charge only the
+   first tier's value (`cost_model_db_accessor.py` on the legacy path, `extract_default_rate` in
+   `rate_sync.py` for price list rates). Metering follows the calculation (one row per meter, the
+   rate applied); whether tiers should be charged at all is a separate cost model question.
 
 ## Verification
 
