@@ -68,8 +68,6 @@ objects:
           value: ${DEVELOPMENT}
         - name: ONPREM
           value: ${ONPREM}
-        - name: ONPREM_DIRECT_UPLOAD
-          value: "False"
         - name: IQE_TEST_RUN
           value: ${IQE_TEST_RUN}
         - name: CURRENCY_URL
