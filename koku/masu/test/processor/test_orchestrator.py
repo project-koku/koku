@@ -157,13 +157,14 @@ class OrchestratorTest(MasuTestCase):
         """Test transient manifest discovery errors are retried per provider and month."""
         months = [date(2026, 12, 1), date(2026, 11, 1)]
         ingress_reports = ["ingress-report"]
-        orchestrator = Orchestrator(
-            provider_uuid=self.azure_provider_uuid,
-            queue_name="priority",
-            ingress_reports=ingress_reports,
-            ingress_report_uuid="ingress-report-uuid",
-            summarize_reports=False,
-        )
+        with patch("masu.processor.orchestrator.WorkerCache"):
+            orchestrator = Orchestrator(
+                provider_uuid=self.azure_provider_uuid,
+                queue_name="priority",
+                ingress_reports=ingress_reports,
+                ingress_report_uuid="ingress-report-uuid",
+                summarize_reports=False,
+            )
         retryable_error = ReportDownloaderRetryableError("transient authorization failure")
 
         with (
