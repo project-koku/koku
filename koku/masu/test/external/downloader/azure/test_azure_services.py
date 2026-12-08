@@ -262,6 +262,25 @@ class AzureServiceTest(MasuTestCase):
 
         self.assertIs(raised.exception.__cause__, error)
 
+    def test_describe_cost_management_exports_retries_s2s_error_from_auth_header(self):
+        """Test that a header-only S2S code in an Azure 401 remains retryable."""
+        svc = self.get_mock_client()
+        response = Mock()
+        response.status_code = 401
+        response.headers = {"WWW-Authenticate": 'Bearer error="invalid_token", error_description="S2S17001"'}
+        response.text.return_value = ""
+        error = ClientAuthenticationError("Operation returned an invalid status 'Unauthorized'", response=response)
+        error.error = None
+        svc._factory.cost_management_client.exports.list.side_effect = error
+
+        self.assertEqual(error.status_code, 401)
+        self.assertIsNone(error.error)
+        self.assertNotIn("S2S17001", str(error))
+        with self.assertRaises(ReportDownloaderRetryableError) as raised:
+            svc.describe_cost_management_exports()
+
+        self.assertIs(raised.exception.__cause__, error)
+
     def test_describe_named_cost_management_export_retries_s2s_error(self):
         """Test that the named export lookup preserves the retryable S2S error."""
         svc = self.get_mock_client(scope=f"/subscriptions/{self.subscription_id}", export_name="daily-export")

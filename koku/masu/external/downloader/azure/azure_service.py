@@ -222,7 +222,16 @@ class AzureService:
         else:
             error_code = getattr(error_details, "code", None)
 
-        return error.status_code == 401 and (error_code == "S2S17001" or "S2S17001" in str(error))
+        response = getattr(error, "response", None)
+        headers = getattr(response, "headers", {}) or {}
+        auth_header = next(
+            (value for name, value in headers.items() if name.lower() == "www-authenticate"),
+            "",
+        )
+
+        return getattr(error, "status_code", None) == 401 and (
+            error_code == "S2S17001" or "S2S17001" in str(error) or "S2S17001" in str(auth_header)
+        )
 
     @classmethod
     def _get_cost_management_response(cls, operation, *args):
