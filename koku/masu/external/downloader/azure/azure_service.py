@@ -13,6 +13,7 @@ from azure.core.exceptions import ResourceNotFoundError
 from azure.core.exceptions import ServiceRequestError
 from azure.storage.blob._models import BlobProperties
 
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.util.azure.common import AzureBlobExtension
 from providers.azure.client import AzureClientFactory
 
@@ -212,6 +213,38 @@ class AzureService:
 
         return file_path
 
+    @staticmethod
+    def _is_retryable_cost_management_auth_error(error):
+        """Return True only for the transient Cost Management S2S authorization failure."""
+        error_details = getattr(error, "error", None)
+        if isinstance(error_details, dict):
+            error_code = error_details.get("code")
+        else:
+            error_code = getattr(error_details, "code", None)
+
+        response = getattr(error, "response", None)
+        headers = getattr(response, "headers", {}) or {}
+        auth_header = next(
+            (value for name, value in headers.items() if name.lower() == "www-authenticate"),
+            "",
+        )
+
+        return getattr(error, "status_code", None) == 401 and (
+            error_code == "S2S17001" or "S2S17001" in str(error) or "S2S17001" in str(auth_header)
+        )
+
+    @classmethod
+    def _get_cost_management_response(cls, operation, *args):
+        """Call Cost Management and preserve retryability for its transient S2S authorization error."""
+        try:
+            return operation(*args)
+        except HttpResponseError as error:
+            if cls._is_retryable_cost_management_auth_error(error):
+                raise ReportDownloaderRetryableError(
+                    "Azure Cost Management returned transient 401 error S2S17001"
+                ) from error
+            raise
+
     def describe_cost_management_exports(self):
         """List cost management export."""
         export_reports = []
@@ -223,7 +256,7 @@ class AzureService:
         if export_name:
             try:
                 cost_management_client = self._factory.cost_management_client
-                report = cost_management_client.exports.get(scope, export_name)
+                report = self._get_cost_management_response(cost_management_client.exports.get, scope, export_name)
                 report_def = {
                     "name": report.name,
                     "container": report.delivery_info.destination.container,
@@ -242,7 +275,7 @@ class AzureService:
         )
         try:
             cost_management_client = self._factory.cost_management_client
-            management_reports = cost_management_client.exports.list(scope)
+            management_reports = self._get_cost_management_response(cost_management_client.exports.list, scope)
             for report in management_reports.value:
                 if report.delivery_info.destination.resource_id == expected_resource_id:
                     report_def = {
