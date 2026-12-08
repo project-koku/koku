@@ -7,8 +7,8 @@
 **Status**: design agreed with product (Pau Garcia Quiles) on 2026-11-30. In progress on the branch
 (2026-12-07): migration `0358` adds the columns (M1); the usage-rate rows store `metric`,
 `metered_quantity` and `rate_value` (M2, `insert_usage_rates_to_usage.sql`, test
-`masu/test/database/test_rtu_metering.py`). Monthly, tag, VM, GPU and project rates, zero rates and the
-API (M3-M5) wait for the open questions below.
+`masu/test/database/test_rtu_metering.py`). Product answered units, capacity and zero rates on
+2026-12-08 (see "Decisions"); tiered rates and COST-4415 scope are still open.
 **Branch**: `mpovolny/rtu-hardening` (plan in `dev/rtu-hardening/rtu-race-map.md`, "COST-7529 metering").
 
 ## The requirement
@@ -119,8 +119,8 @@ such rates. They count toward the RTU sizing before the prod flag.
   `metered_quantity` and `rate_value`; inner nodes have none (mixed units). `rate_value` is
   converted to the requested currency like the costs (`exchange_rate`). Zero-cost leaves are listed
   (they are the point for metering users); `filter[max_depth]` is unaffected.
-- **Capacity**: RTU stores node and cluster CPU and memory capacity; exposing it per leaf is part of
-  this work. Storage, GPU and VM capacity are not in RTU: open question (below).
+- **Capacity**: required for every dimension (product, 2026-12-08). RTU stores node and cluster CPU
+  and memory capacity today; storage, GPU and VM capacity are added in increments (see "Decisions").
 - **OpenAPI** (`docs/specs/openapi.json`) and the QE plan (`docs/tests/COST-7249/`) updated with the
   fields.
 
@@ -138,15 +138,43 @@ and production. No new flag; the legacy path is untouched.
 - **Renaming "price list"**: product and UI wording.
 - **Raw cloud cost per service** (COST-4415): not a cost model rate, no metering.
 
+## Decisions (product, 2026-12-08)
+
+Answers from Pau Garcia Quiles; the PRD sections to cite are "Monthly dimensions meter fractions of
+the monthly unit" (metering layer), the capacity bullet in "OpenShift coverage", and the extended
+"Metering without rates" property.
+
+1. **Units and monthly quantities**: fractions of the monthly unit, spread over the days of the period
+   and over consumers by usage; one unit per dimension, clearly labeled. This is now the PRD
+   requirement (the 0.25 / 30 = 0.0083 node-months example is in it). Billing tools checked by
+   product accept it: FOCUS allows Node-Months, Zuora's unit of measure is free-form, Lago and
+   OpenMeter accept either, AWS EBS bills prorated GB-months. Monetize360 is unverified (no docs
+   access). If a consumer asks for node-hours, they can be derived from the per-day rows.
+2. **Capacity**: required for all dimensions, not only CPU and memory: storage (provisioned GiB per
+   PVC), GPU (count and memory), VMs (instance type vCPUs and memory; requests and limits for
+   custom-sized VMs). The order of increments is ours to propose. Proposed order, by how close the
+   source data is:
+   - CPU and memory: already on RTU (`node_capacity_*`, `cluster_capacity_*`); exposed with the API
+     (M5).
+   - Storage: `persistentvolumeclaim_capacity_gigabyte` is in the daily summary; storage and PVC rows
+     copy it.
+   - GPU: `memory_capacity_gb` and the GPU count are in `reporting_ocp_gpu_summary_p`; the GPU
+     writers copy them.
+   - VMs: vCPUs and memory exist only in the Trino VM report (`populate_vm_tmp_table_with_vm_report.sql`),
+     not in a PostgreSQL summary; needs a pipeline change on both SQL paths. Last.
+3. **Objects present part of a month**: keep the existing proration (Martin). A node added on the 20th
+   of a 30-day month meters 11/30 node-months, matching its cost.
+4. **Zero rates**: shown by default in the breakdown, quantity shown, cost 0, never as missing data or
+   an error; the metering-only use case depends on it. A filter that hides them is fine as a view
+   control, not as the default. The RTU-only change above is consistent with this.
+
 ## Open questions
 
-1. Capacity for storage, GPU and VMs: needed per leaf, or CPU and memory only?
-2. ~~Monthly rates for objects present part of a month~~ Decided 2026-12-08: keep the existing
-   proration. A node added on the 20th of a 30-day month meters 11/30 node-months, matching its cost.
-3. Tiered rates: the API accepts several tiers with usage ranges, but both cost paths charge only the
+1. Tiered rates: the API accepts several tiers with usage ranges, but both cost paths charge only the
    first tier's value (`cost_model_db_accessor.py` on the legacy path, `extract_default_rate` in
    `rate_sync.py` for price list rates). Metering follows the calculation (one row per meter, the
    rate applied); whether tiers should be charged at all is a separate cost model question.
+2. Raw cloud cost per service in the breakdown (COST-4415): first release or follow-up.
 
 ## Verification
 
