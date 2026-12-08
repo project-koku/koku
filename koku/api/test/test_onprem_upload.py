@@ -221,6 +221,8 @@ class OnPremUploadTests(TestCase):
         archives = {
             "second member checksum": raw[: 2 * block] + b"x" + raw[2 * block + 1 :],
             "non-regular member": link.tobuf() + raw,
+            "truncated member body": raw[: block + 1],
+            "missing both end blocks": raw[: 4 * block],
             "missing second end block": raw[: 5 * block],
             "trailing nonzero bytes": raw + b"x",
         }

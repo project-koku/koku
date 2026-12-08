@@ -122,17 +122,12 @@ class _BoundedReader:
         return data
 
 
-class _ReportTarInfo(tarfile.TarInfo):
-    @classmethod
-    def frombuf(cls, buf, encoding, errors):
-        try:
-            member = super().frombuf(buf, encoding, errors)
-        except tarfile.InvalidHeaderError as error:
-            # TarFile otherwise treats an invalid header after the first as EOF.
-            raise ValueError("Invalid tar member header") from error
-        if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.size < 0:
-            raise ValueError("Report must contain regular files")
-        return member
+def _skip_tar_data(stream, size):
+    while size:
+        chunk = stream.read(min(size, 64 * 1024))
+        if not chunk:
+            raise ValueError("Truncated tar member")
+        size -= len(chunk)
 
 
 def _check_tar_end(stream):
@@ -154,11 +149,19 @@ class _ReportManifest(Manifest):
             raise ValueError("Report spans more than 366 days")
 
 
-def _read_tar_manifest(archive):
+def _read_tar_manifest(stream):
     member_names = set()
     total_bytes = 0
     manifest_data = None
-    for member in archive:
+    block_size = tarfile.BLOCKSIZE
+    # CMMO emits flat regular files. Validate each raw header before following
+    # its size or letting the tar library resolve any special member.
+    while header := stream.read(block_size):
+        if header == TAR_BLOCK:
+            break
+        member = tarfile.TarInfo.frombuf(header, tarfile.ENCODING, "surrogateescape")
+        if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.size < 0:
+            raise ValueError("Report must contain regular files")
         if member.name in member_names:
             raise ValueError("Duplicate report file")
         member_names.add(validate_safe_path_component(member.name, "report file"))
@@ -167,12 +170,17 @@ def _read_tar_manifest(archive):
             raise UploadTooLarge()
         if total_bytes > Config.OCP_INGRESS_MAX_UNCOMPRESSED_BYTES:
             raise UploadTooLarge()
+
+        remaining = ((member.size + block_size - 1) // block_size) * block_size
         if member.name == MANIFEST_JSON:
             if member.size > MAX_MANIFEST_BYTES:
                 raise UploadTooLarge()
-            with archive.extractfile(member) as manifest_file:
-                manifest_data = manifest_file.read()
-    _check_tar_end(archive.fileobj)
+            manifest_data = stream.read(member.size)
+            remaining -= len(manifest_data)
+        _skip_tar_data(stream, remaining)
+    else:
+        raise ValueError("Missing tar end marker")
+    _check_tar_end(stream)
     if manifest_data is None:
         raise ValueError("Missing report manifest")
     return _ReportManifest.model_validate_json(manifest_data)
@@ -183,9 +191,7 @@ def _read_report_manifest(report):
     limit = Config.OCP_INGRESS_MAX_UNCOMPRESSED_BYTES + 1024 * Config.OCP_INGRESS_MAX_TAR_MEMBERS + tarfile.RECORDSIZE
     try:
         with gzip.GzipFile(fileobj=report) as stream:
-            reader = _BoundedReader(stream, limit)
-            with tarfile.open(fileobj=reader, mode="r|", tarinfo=_ReportTarInfo) as archive:
-                manifest = _read_tar_manifest(archive)
+            manifest = _read_tar_manifest(_BoundedReader(stream, limit))
     except (EOFError, OSError, OverflowError, ValueError, tarfile.TarError, ZlibError) as error:
         raise UploadRequestError(HTTPStatus.BAD_REQUEST, "Invalid report archive or manifest.") from error
     report.seek(0)

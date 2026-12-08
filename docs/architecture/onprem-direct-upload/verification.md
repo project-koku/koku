@@ -36,3 +36,7 @@ pipenv run pre-commit run --config ~/.config/pre-commit/config.yaml
 ```
 
 The coverage threshold applies to the new upload view, parser and archive validation. The suite exercises the default route configuration and uses an enabled on-prem configuration for the new endpoint. The operator follow-up will test the deployed configuration.
+
+### Python 3.12 archive validation
+
+The CI failure reproduced on Python 3.12.14. Its tar reader bypassed the overridden `TarInfo.frombuf` hook while advancing through an archive. The upload parser now validates each raw header using the public `TarInfo.frombuf` function before reading or skipping the member's body. The malformed-archive matrix rejects non-regular entries, invalid checksums, truncated members and missing terminators on Python 3.11 and 3.12. The focused Django regression suite passed again with full coverage of the upload module.
