@@ -506,6 +506,10 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
         summary.Object.return_value = obj
         return summary
 
+    @staticmethod
+    def _make_s3_listing(*pages):
+        return Mock(pages=Mock(return_value=iter(pages)))
+
     @patch("masu.util.ocp.common._get_s3_objects")
     def test_dedup_scenarios(self, mock_get):
         """Test dedup across multiple S3 scan scenarios."""
@@ -574,7 +578,7 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
         ]
         for scenario in test_matrix:
             with self.subTest(scenario["label"]):
-                mock_get.return_value = scenario["s3_objects"]
+                mock_get.return_value = self._make_s3_listing(scenario["s3_objects"])
                 result = utils.deduplicate_s3_objects_by_metadata(
                     "req",
                     ["path/prefix"],
@@ -584,29 +588,37 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
                 )
                 self.assertCountEqual(result, scenario["expected"])
 
+    @patch("masu.util.ocp.common.log_json")
     @patch("masu.util.ocp.common._get_s3_objects")
-    def test_dedup_aggregates_across_multiple_paths(self, mock_get):
+    def test_dedup_aggregates_across_multiple_paths(self, mock_get, mock_log_json):
         """Files from hourly, daily, and ocp-on-cloud paths are all scanned for a single day."""
         day = "2026-01-15"
         mock_get.side_effect = [
-            [
-                self._make_s3_obj_summary(
-                    f"hourly/pod_usage.{day}.200.0_0.parquet",
-                    {"manifestid": "200", "reportnumhours": "24", "reportdatestart": day},
-                )
-            ],
-            [
-                self._make_s3_obj_summary(
-                    f"daily/pod_usage.{day}.100.0_daily_0.parquet",
-                    {"manifestid": "100", "reportnumhours": "18", "reportdatestart": day},
-                )
-            ],
-            [
-                self._make_s3_obj_summary(
-                    f"cloud/openshift.{day}.100.0_daily_0.parquet",
-                    {"manifestid": "100", "reportnumhours": "18", "reportdatestart": day},
-                )
-            ],
+            self._make_s3_listing(
+                [Mock(key="hourly/pod_usage.2026-01-16.200.0_0.parquet")],
+                [
+                    self._make_s3_obj_summary(
+                        f"hourly/pod_usage.{day}.200.0_0.parquet",
+                        {"manifestid": "200", "reportnumhours": "24", "reportdatestart": day},
+                    )
+                ],
+            ),
+            self._make_s3_listing(
+                [
+                    self._make_s3_obj_summary(
+                        f"daily/pod_usage.{day}.100.0_daily_0.parquet",
+                        {"manifestid": "100", "reportnumhours": "18", "reportdatestart": day},
+                    )
+                ]
+            ),
+            self._make_s3_listing(
+                [
+                    self._make_s3_obj_summary(
+                        f"cloud/openshift.{day}.100.0_daily_0.parquet",
+                        {"manifestid": "100", "reportnumhours": "18", "reportdatestart": day},
+                    )
+                ]
+            ),
         ]
         result = utils.deduplicate_s3_objects_by_metadata(
             "req",
@@ -619,6 +631,9 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
             result,
             [f"daily/pod_usage.{day}.100.0_daily_0.parquet", f"cloud/openshift.{day}.100.0_daily_0.parquet"],
         )
+        scan = mock_log_json.call_args.kwargs
+        self.assertEqual(scan["s3_list_pages"], 4)
+        self.assertEqual(scan["s3_head_calls"], 3)
 
     def test_dedup_early_returns(self):
         """Test cases that return early without scanning S3."""

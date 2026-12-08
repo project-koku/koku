@@ -7,12 +7,14 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from datetime import UTC
 from decimal import Decimal
 from enum import Enum
 from math import ceil
 from pathlib import Path
+from time import perf_counter
 from typing import Annotated
 from typing import Any
 from typing import Literal
@@ -843,11 +845,34 @@ def select_manifests_to_delete(
     return keys_to_delete
 
 
+@dataclass
+class _S3DedupTimings:
+    setup_seconds: float = 0.0
+    list_pages: int = 0
+    list_seconds: float = 0.0
+    head_calls: int = 0
+    head_seconds: float = 0.0
+
+
+def _iter_timed_s3_objects(s3_path: str, timings: _S3DedupTimings):
+    """Measure each listing page separately from processing its object summaries."""
+    setup_started = perf_counter()
+    pages = _get_s3_objects(s3_path).pages()
+    started = perf_counter()
+    timings.setup_seconds += started - setup_started
+    for page in pages:
+        timings.list_seconds += perf_counter() - started
+        timings.list_pages += 1
+        yield from page
+        started = perf_counter()
+
+
 def _collect_s3_objects_for_day(
     s3_paths: list[str],
     reportdatestart: str,
     request_id: str,
     context: dict,
+    timings: _S3DedupTimings,
 ) -> dict[str, list[dict]] | None:
     """Scan S3 paths and group objects by manifestid for a specific day.
 
@@ -858,20 +883,24 @@ def _collect_s3_objects_for_day(
         if not s3_path:
             continue
         try:
-            for obj_summary in _get_s3_objects(s3_path):
+            for obj_summary in _iter_timed_s3_objects(s3_path, timings):
                 if reportdatestart not in obj_summary.key:
                     continue
                 existing_object = obj_summary.Object()
-                obj_date = existing_object.metadata.get("reportdatestart")
+                started = perf_counter()
+                metadata = existing_object.metadata
+                timings.head_seconds += perf_counter() - started
+                timings.head_calls += 1
+                obj_date = metadata.get("reportdatestart")
                 if obj_date != reportdatestart:
                     continue
-                manifest_id = existing_object.metadata.get("manifestid")
+                manifest_id = metadata.get("manifestid")
                 if not manifest_id:
                     continue
                 manifest_groups.setdefault(manifest_id, []).append(
                     {
                         "key": existing_object.key,
-                        "reportnumhours": existing_object.metadata.get("reportnumhours"),
+                        "reportnumhours": metadata.get("reportnumhours"),
                     }
                 )
         except (EndpointConnectionError, ClientError) as err:
@@ -908,7 +937,9 @@ def deduplicate_s3_objects_by_metadata(
     if int_current_hours is None:
         return []
 
-    manifest_groups = _collect_s3_objects_for_day(s3_paths, reportdatestart, request_id, context)
+    started = perf_counter()
+    timings = _S3DedupTimings()
+    manifest_groups = _collect_s3_objects_for_day(s3_paths, reportdatestart, request_id, context, timings)
     if manifest_groups is None:
         return []
 
@@ -927,6 +958,12 @@ def deduplicate_s3_objects_by_metadata(
             manifest_ids=list(manifest_groups.keys()),
             objects_found=collected_objects,
             keys_to_delete=len(keys_to_delete),
+            elapsed_ms=round((perf_counter() - started) * 1000, 3),
+            s3_setup_ms=round(timings.setup_seconds * 1000, 3),
+            s3_list_pages=timings.list_pages,
+            s3_list_ms=round(timings.list_seconds * 1000, 3),
+            s3_head_calls=timings.head_calls,
+            s3_head_ms=round(timings.head_seconds * 1000, 3),
         )
     )
 
