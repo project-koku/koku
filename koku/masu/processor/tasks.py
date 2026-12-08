@@ -605,6 +605,18 @@ def get_report_files(  # noqa: C901
         WorkerCache().remove_task_from_cache(cache_key)
         retries_exhausted = self.request.retries >= settings.MAX_UPDATE_RETRIES
         if retries_exhausted:
+            LOG.error(
+                log_json(
+                    tracing_id,
+                    msg="Azure Cost Management authorization retry limit reached",
+                    context=context,
+                    attempt=self.request.retries + 1,
+                    retry=self.request.retries,
+                    max_retries=settings.MAX_UPDATE_RETRIES,
+                    manifest_id=report_context["manifest_id"],
+                ),
+                exc_info=err,
+            )
             worker_stats.REPORT_FILE_DOWNLOAD_ERROR_COUNTER.labels(provider_type=provider_type).inc()
             ReportManifestDBAccessor().update_manifest_state(
                 ManifestStep.DOWNLOAD, ManifestState.FAILED, report_context["manifest_id"]
@@ -613,11 +625,7 @@ def get_report_files(  # noqa: C901
         LOG.warning(
             log_json(
                 tracing_id,
-                msg=(
-                    "Azure Cost Management authorization retry limit reached"
-                    if retries_exhausted
-                    else "Retrying Azure Cost Management authorization failure"
-                ),
+                msg="Retrying Azure Cost Management authorization failure",
                 context=context,
                 retry=self.request.retries + 1,
                 max_retries=settings.MAX_UPDATE_RETRIES,
