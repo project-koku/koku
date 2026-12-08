@@ -1,0 +1,4 @@
+# Additional dynamic PEP 517 backend dependency not found by pybuild-deps.
+# meson-python uses this build-only executable when producing Linux wheels.
+--index-url https://pypi.python.org/simple
+patchelf==0.19.3.0 --hash=sha256:568ede62875dc8e30ee0eb2920da5d39e6aebb43216c48d7362f80384217fee8

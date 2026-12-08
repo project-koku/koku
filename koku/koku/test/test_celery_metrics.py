@@ -449,9 +449,12 @@ class CeleryTaskMetricsTest(SimpleTestCase):
         self.assertIs(values.ValueClass, default_value_class)
 
     def test_long_attempt_query_matches_exported_buckets(self):
-        path = Path(__file__).resolve().parents[3] / "dashboards/grafana-dashboard-insights-hccm.configmap.yaml"
+        path = (
+            Path(__file__).resolve().parents[3]
+            / "dashboards/grafana-dashboard-insights-hccm-celery-tasks.configmap.yaml"
+        )
         document = yaml.safe_load(path.read_text())
-        dashboard = json.loads(document["data"]["hccm.json"])
+        dashboard = json.loads(document["data"]["hccm-celery-tasks.json"])
         panel = next(
             panel for panel in dashboard["panels"] if panel.get("title") == "Long task attempts (>10 minutes)"
         )

@@ -25,6 +25,7 @@ from common.queues import SummaryQueue
 from hcs.tasks import collect_hcs_report_data_from_manifest
 from hcs.tasks import HCS_QUEUE
 from masu.config import Config
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.external.report_downloader import ReportDownloader
 from masu.external.report_downloader import ReportDownloaderError
 from masu.processor import is_cloud_source_processing_disabled
@@ -35,6 +36,7 @@ from masu.processor.tasks import record_all_manifest_files
 from masu.processor.tasks import record_report_status
 from masu.processor.tasks import remove_expired_data
 from masu.processor.tasks import remove_expired_trino_partitions
+from masu.processor.tasks import retry_report_manifest_discovery
 from masu.processor.tasks import summarize_reports
 from masu.processor.worker_cache import WorkerCache
 from masu.util.aws.common import update_account_aliases
@@ -495,6 +497,42 @@ class Orchestrator:
                         )
                     )
 
+            except ReportDownloaderRetryableError as err:
+                retry_context = {
+                    "provider_uuid": str(provider.uuid),
+                    "provider_type": provider.type,
+                    "schema": schema,
+                    "report_month": month.isoformat(),
+                }
+                try:
+                    retry_report_manifest_discovery.apply_async(
+                        args=(str(provider.uuid), month.isoformat()),
+                        kwargs={
+                            "queue_name": self.queue_name if self.provider_uuid is not None else None,
+                            "ingress_reports": self.ingress_reports,
+                            "ingress_report_uuid": self.ingress_report_uuid,
+                            "summarize_reports": self._summarize_reports,
+                        },
+                        countdown=1,
+                    )
+                    LOG.warning(
+                        log_json(
+                            tracing_id,
+                            msg="Scheduling retry for transient report manifest discovery failure",
+                            context=retry_context,
+                        ),
+                        exc_info=err,
+                    )
+                except Exception as retry_error:
+                    LOG.error(
+                        log_json(
+                            tracing_id,
+                            msg="Unable to schedule retry for transient report manifest discovery failure",
+                            context=retry_context,
+                        ),
+                        exc_info=retry_error,
+                    )
+                continue
             except ReportDownloaderError as err:
                 LOG.warning(f"Unable to download manifest for provider: {provider.uuid}. Error: {str(err)}.")
                 continue

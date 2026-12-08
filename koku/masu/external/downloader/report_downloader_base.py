@@ -25,6 +25,10 @@ class ReportDownloaderError(Exception):
     """An exception class for base class errors"""
 
 
+class ReportDownloaderRetryableError(ReportDownloaderError):
+    """An exception class for report downloader errors that Celery should retry."""
+
+
 class ReportDownloaderBase:
     """
     Download cost reports from a provider.
