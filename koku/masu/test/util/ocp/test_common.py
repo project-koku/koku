@@ -6,10 +6,12 @@
 import copy
 import json
 import tempfile
+from unittest.mock import call
 from unittest.mock import Mock
 from unittest.mock import patch
 
 from botocore.exceptions import ClientError
+from django.test import override_settings
 from model_bakery import baker
 from polyfactory.factories.pydantic_factory import ModelFactory
 from pydantic import ValidationError
@@ -506,8 +508,8 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
         summary.Object.return_value = obj
         return summary
 
-    @patch("masu.util.ocp.common._get_s3_objects")
-    def test_dedup_scenarios(self, mock_get):
+    @patch("masu.util.ocp.common.get_s3_resource")
+    def test_dedup_scenarios(self, mock_resource):
         """Test dedup across multiple S3 scan scenarios."""
         day = "2026-01-15"
         test_matrix = [
@@ -572,9 +574,10 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
                 "expected": [],
             },
         ]
+        listing = mock_resource.return_value.Bucket.return_value.objects.filter
         for scenario in test_matrix:
             with self.subTest(scenario["label"]):
-                mock_get.return_value = scenario["s3_objects"]
+                listing.return_value = scenario["s3_objects"]
                 result = utils.deduplicate_s3_objects_by_metadata(
                     "req",
                     ["path/prefix"],
@@ -584,11 +587,18 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
                 )
                 self.assertCountEqual(result, scenario["expected"])
 
-    @patch("masu.util.ocp.common._get_s3_objects")
-    def test_dedup_aggregates_across_multiple_paths(self, mock_get):
+    @override_settings(
+        S3_ACCESS_KEY="dummy-access",
+        S3_SECRET="dummy-secret",
+        S3_REGION="us-west-2",
+        S3_BUCKET_NAME="dedup-test-bucket",
+    )
+    @patch("masu.util.ocp.common.get_s3_resource")
+    def test_dedup_aggregates_across_multiple_paths(self, mock_resource):
         """Files from hourly, daily, and ocp-on-cloud paths are all scanned for a single day."""
         day = "2026-01-15"
-        mock_get.side_effect = [
+        listing = mock_resource.return_value.Bucket.return_value.objects.filter
+        listing.side_effect = [
             [
                 self._make_s3_obj_summary(
                     f"hourly/pod_usage.{day}.200.0_0.parquet",
@@ -618,6 +628,11 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
         self.assertCountEqual(
             result,
             [f"daily/pod_usage.{day}.100.0_daily_0.parquet", f"cloud/openshift.{day}.100.0_daily_0.parquet"],
+        )
+        mock_resource.assert_called_once_with("dummy-access", "dummy-secret", "us-west-2")
+        mock_resource.return_value.Bucket.assert_called_once_with("dedup-test-bucket")
+        self.assertEqual(
+            listing.call_args_list, [call(Prefix="path/hourly"), call(Prefix="path/daily"), call(Prefix="path/cloud")]
         )
 
     def test_dedup_early_returns(self):
@@ -650,8 +665,8 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
                 )
                 self.assertEqual(result, [])
 
-    @patch("masu.util.ocp.common._get_s3_objects")
-    def test_dedup_empty_and_none_paths_skipped(self, mock_get):
+    @patch("masu.util.ocp.common.get_s3_resource")
+    def test_dedup_empty_and_none_paths_skipped(self, mock_resource):
         """Empty or None paths are skipped without calling S3."""
         result = utils.deduplicate_s3_objects_by_metadata(
             "req",
@@ -661,10 +676,10 @@ class TestDeduplicateS3ObjectsByMetadata(MasuTestCase):
             reportdatestart="2026-01-15",
         )
         self.assertEqual(result, [])
-        mock_get.assert_not_called()
+        mock_resource.assert_not_called()
 
-    @patch("masu.util.ocp.common._get_s3_objects", side_effect=ClientError({}, "Error"))
-    def test_dedup_s3_error_returns_empty(self, mock_get):
+    @patch("masu.util.ocp.common.get_s3_resource", side_effect=ClientError({}, "Error"))
+    def test_dedup_s3_error_returns_empty(self, mock_resource):
         """S3 errors are caught and return empty list."""
         result = utils.deduplicate_s3_objects_by_metadata(
             "req",
