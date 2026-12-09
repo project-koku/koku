@@ -37,6 +37,7 @@ from masu.api.views import report_data
 from masu.api.views import running_celery_tasks
 from masu.api.views import schema_feature_flags
 from masu.api.views import schema_sizes
+from masu.api.views import simulate_ocp_split_retry
 from masu.api.views import stat_activity
 from masu.api.views import stat_statements
 from masu.api.views import update_azure_storage_capacity
@@ -109,4 +110,9 @@ if not settings.ONPREM:
 if settings.DEBUG:
     urlpatterns += [
         path("ingest_ocp_payload/", ingest_ocp_payload, name="local ocp ingress"),
+    ]
+
+if settings.DEBUG or settings.IQE_TEST_RUN:
+    urlpatterns += [
+        path("simulate_ocp_split_retry/", simulate_ocp_split_retry, name="simulate ocp split retry"),
     ]

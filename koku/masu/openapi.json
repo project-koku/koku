@@ -153,6 +153,58 @@
                 }
             ]
         },
+        "/simulate_ocp_split_retry/": {
+            "post": {
+                "summary": "DEBUG/IQE: force OCP size-split retry path",
+                "operationId": "postSimulateOcpSplitRetry",
+                "description": "Clears s3_parquet_cleared_tracker, deletes sibling parquet (counter > 0), reprocesses those CSVs, and queues summary. Available only when DEBUG or IQE_TEST_RUN is enabled.",
+                "parameters": [
+                    {
+                        "name": "provider_uuid",
+                        "in": "query",
+                        "description": "OCP provider UUID",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "manifest_id",
+                        "in": "query",
+                        "description": "Manifest id (defaults to latest for the provider)",
+                        "required": false,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "name": "start_date",
+                        "in": "query",
+                        "description": "Day to simulate (YYYY-MM-DD, defaults to today UTC)",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Simulation summary including deleted keys and per-file reprocess status"
+                    },
+                    "400": {
+                        "description": "Invalid provider/manifest/date"
+                    },
+                    "404": {
+                        "description": "Endpoint disabled (DEBUG/IQE_TEST_RUN off)"
+                    }
+                },
+                "tags": [
+                    "Download"
+                ]
+            }
+        },
         "/enabled_tags/": {
             "get": {
                 "summary": "List Provider Enabled Tags",
