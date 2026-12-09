@@ -248,7 +248,6 @@ def onprem_upload(request):
         log_json(
             request_id,
             msg="On-prem upload outcome",
-            request_id=request_id,
             org_id=org_id,
             cluster_id=cluster_id,
             status=response.status_code,

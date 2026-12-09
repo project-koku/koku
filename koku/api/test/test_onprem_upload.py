@@ -198,8 +198,8 @@ class OnPremUploadTests(TestCase):
                 self.assertEqual(response.status_code, status)
                 self.assertEqual(len(logs.records), 1)
                 record = logs.records[0].msg
-                self.assertRegex(record["request_id"], r"^[0-9a-f]{32}$")
-                self.assertEqual(record["request_id"], record["tracing_id"])
+                self.assertRegex(record["tracing_id"], r"^[0-9a-f]{32}$")
+                self.assertNotIn("request_id", record)
                 self.assertEqual(record["org_id"], org)
                 self.assertEqual(record["cluster_id"], cluster)
                 self.assertEqual(record["status"], status)
@@ -207,7 +207,7 @@ class OnPremUploadTests(TestCase):
                 for private_value in (make_identity(), "invalid-identity-marker", "private storage diagnostics"):
                     self.assertNotIn(private_value, logs.output[0])
                 if status == 202:
-                    self.assertEqual(record["request_id"], response.headers["x-rh-insights-request-id"])
+                    self.assertEqual(record["tracing_id"], response.headers["x-rh-insights-request-id"])
                 if status == 503:
                     self.assertEqual(logs.records[0].levelname, "WARNING")
                     self.assertEqual(record["error"], "UploadError")
