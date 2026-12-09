@@ -17,6 +17,7 @@ from masu.external.downloader.azure_local.azure_local_report_downloader import A
 from masu.external.downloader.gcp.gcp_report_downloader import GCPReportDownloader
 from masu.external.downloader.gcp_local.gcp_local_report_downloader import GCPLocalReportDownloader
 from masu.external.downloader.report_downloader_base import ReportDownloaderError
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.external.downloader.report_downloader_base import ReportDownloaderWarning
 from masu.util.aws.common import UploadError
 from masu.util.common import CreateDailyArchivesError
@@ -67,6 +68,8 @@ class ReportDownloader:
 
         try:
             self._downloader = self._set_downloader()
+        except ReportDownloaderRetryableError:
+            raise
         except ReportDownloaderWarning as err:
             raise ReportDownloaderWarning(str(err))
         except Exception as err:

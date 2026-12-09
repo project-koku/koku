@@ -38,7 +38,7 @@ from api.common import log_json
 from api.provider.models import Provider
 from api.provider.models import Sources
 from api.utils import DateHelper as dh
-from masu.util.aws.common import _get_s3_objects
+from masu.util.aws.common import get_s3_resource
 from masu.util.aws.common import safe_str_int_conversion
 from masu.util.common import trino_table_exists
 from masu.util.ocp.operator_versions import OPERATOR_VERSIONS
@@ -854,11 +854,15 @@ def _collect_s3_objects_for_day(
     Returns a dict of {manifestid: [{key, reportnumhours}]} or None on S3 error.
     """
     manifest_groups: dict[str, list[dict]] = {}
+    bucket = None
     for s3_path in s3_paths:
         if not s3_path:
             continue
         try:
-            for obj_summary in _get_s3_objects(s3_path):
+            if bucket is None:
+                resource = get_s3_resource(settings.S3_ACCESS_KEY, settings.S3_SECRET, settings.S3_REGION)
+                bucket = resource.Bucket(settings.S3_BUCKET_NAME)
+            for obj_summary in bucket.objects.filter(Prefix=s3_path):
                 if reportdatestart not in obj_summary.key:
                     continue
                 existing_object = obj_summary.Object()
