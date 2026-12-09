@@ -33,5 +33,6 @@ The archive uses flat regular files with a single `manifest.json`. CMMO writes t
 | U7 | Celery submission fails after the marker is written | `202`; the existing staging reconciler can discover the durable pending marker. |
 | U8 | Authenticated form or JSON probe | `200` with the same JSON shape and request ID header; no source lookup or writes |
 | U9 | SaaS or on-prem with the backend disabled | The new route is absent. The legacy Kafka ingestion path and its flag behavior are preserved. |
+| U10 | The view returns an upload or probe outcome | One structured record with the request ID, numeric HTTP status, verified org and parsed cluster ID. Use null for identifiers that could not be validated. Exclude the encoded identity and request body. |
 
 A `202` commits to durable staging and asynchronous processing. The worker can still reject bad report data or a source removed after acceptance. A retry after a lost response can stage another copy under a new request ID; the worker's existing org/provider and manifest assembly handling remains authoritative. CMMO retains its local report on non-`202` responses. [CMMO acceptance handling](https://github.com/project-koku/koku-metrics-operator/blob/b4fb40ac2bf4bbcb33ae6af2363f3198fa400081/internal/controller/costmanagementmetricsconfig_controller.go#L674-L697)

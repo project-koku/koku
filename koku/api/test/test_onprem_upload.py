@@ -170,6 +170,48 @@ class OnPremUploadTests(TestCase):
                 self.assertEqual(self.post_archive(archive, identity=identity).status_code, 401)
         self.assert_no_staging()
 
+    def test_logs_one_outcome_with_only_validated_identifiers(self):
+        def lengthless_probe():
+            return self.client.post(
+                UPLOAD_URL, {"test": "test"}, CONTENT_LENGTH="", HTTP_X_RH_IDENTITY=make_identity()
+            )
+
+        outcomes = (
+            (202, ORG, CLUSTER, lambda: self.post_archive(make_report())),
+            (409, ORG, "unknown-cluster", lambda: self.post_archive(make_report("unknown-cluster"))),
+            (400, ORG, None, lambda: self.post_archive(b"not a gzip archive")),
+            (413, ORG, None, lambda: self.post_archive(make_report())),
+            (411, ORG, None, lengthless_probe),
+            (415, ORG, None, lambda: self.post_archive(make_report(), media_type="application/gzip")),
+            (401, None, None, lambda: self.post_archive(make_report(), identity="invalid-identity-marker")),
+            (503, ORG, CLUSTER, lambda: self.post_archive(make_report())),
+        )
+        for status, org, cluster, post in outcomes:
+            with self.subTest(status=status), patch(
+                "masu.config.Config.OCP_INGRESS_MAX_TAR_MEMBERS", 1 if status == 413 else 1000
+            ):
+                self.storage.side_effect = (
+                    UploadError("private storage diagnostics") if status == 503 else self.write_object
+                )
+                with self.assertLogs("api.onprem_upload", level="INFO") as logs:
+                    response = post()
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(len(logs.records), 1)
+                record = logs.records[0].msg
+                self.assertRegex(record["request_id"], r"^[0-9a-f]{32}$")
+                self.assertEqual(record["request_id"], record["tracing_id"])
+                self.assertEqual(record["org_id"], org)
+                self.assertEqual(record["cluster_id"], cluster)
+                self.assertEqual(record["status"], status)
+                self.assertNotIn("b64_identity", record)
+                for private_value in (make_identity(), "invalid-identity-marker", "private storage diagnostics"):
+                    self.assertNotIn(private_value, logs.output[0])
+                if status == 202:
+                    self.assertEqual(record["request_id"], response.headers["x-rh-insights-request-id"])
+                if status == 503:
+                    self.assertEqual(logs.records[0].levelname, "WARNING")
+                    self.assertEqual(record["error"], "UploadError")
+
     def test_source_lookup_is_scoped_and_source_must_be_ready(self):
         for cluster in ("unknown-cluster", "foreign-cluster", "pending-cluster"):
             with self.subTest(cluster=cluster):

@@ -15,6 +15,12 @@ The [upload specification](spec.md) defines the CMMO compatibility boundary. The
 - Carry over profile and custom upload limits, align gateway and worker timeouts, and bound temporary storage and concurrency. Check that the gateway preserves a usable content length for real CMMO uploads. Validate browser and other clients separately if they become part of the supported upload contract.
 - On Beaker `beaker-0`, verify missing/invalid JWTs and an invalid audience at Envoy, a same-org CMMO upload through to Cost data, a failed cross-org source lookup, and reconciliation after a broker interruption. Verify that the upload Service cannot be reached by other workloads. Exercise retries, the configured upload size boundary and concurrent reports before making the backend the default.
 
+### API capacity after retiring Ingress and Kafka
+
+The opt-in rollout uses a dedicated upload Deployment. Each upload holds one Gunicorn worker through multipart parsing, archive validation and object storage. The dedicated workload gives that path its own worker pool and timeout budget.
+
+Evaluate serving uploads from the regular Koku API Deployment with one additional replica in the on-prem profile. Account for the resources freed by retiring Ingress, the upload listener and Kafka on Cost-only installations. Compare the two layouts with concurrent uploads and Cost report queries. Record report latency and errors, upload completion and retries, CPU, memory and temporary disk at the target profile limits. A shared deployment would also need to preserve the gateway-only upload boundary and verify its request timeout settings against the supported upload sizes. Use the results to choose the default before retiring the legacy path.
+
 ## 3. Cutover and retirement
 
 - Switch Envoy to Koku for new reports. Retain the legacy listener, its Kafka topic and the old bucket until the legacy consumer group is caught up and all previously acknowledged reports have been handed off. Verify this with an in-flight upload during rollout.

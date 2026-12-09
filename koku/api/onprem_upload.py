@@ -154,8 +154,9 @@ def _read_tar_manifest(stream):
     total_bytes = 0
     manifest_data = None
     block_size = tarfile.BLOCKSIZE
-    # CMMO emits flat regular files. Validate each raw header before following
-    # its size or letting the tar library resolve any special member.
+    # CMMO's addFileToTarWriter uses short ASCII basenames and whole-second
+    # timestamps. Test its output here before changing names or tar format.
+    # Read raw headers so extensions cannot override a member's name or size.
     while header := stream.read(block_size):
         if header == TAR_BLOCK:
             break
@@ -198,8 +199,7 @@ def _read_report_manifest(report):
     return manifest
 
 
-def _stage_report(request_id, encoded, org_id, account, report):
-    manifest = _read_report_manifest(report)
+def _stage_report(request_id, encoded, org_id, account, report, manifest):
     suffix = settings.SCHEMA_SUFFIX
     scoped_org = org_id if org_id.endswith(suffix) else org_id + suffix
     source = get_source_and_provider_from_cluster_id(manifest.cluster_id, org_id=scoped_org)
@@ -211,9 +211,6 @@ def _stage_report(request_id, encoded, org_id, account, report):
     try:
         store_ingress_payload(request_id, value, report, manifest, context)
     except (BotoCoreError, ClientError, OSError, UploadError) as error:
-        LOG.warning(
-            log_json(request_id, msg="Unable to stage direct upload", context=context, error=type(error).__name__)
-        )
         raise UploadRequestError(HTTPStatus.SERVICE_UNAVAILABLE, "Unable to stage report.") from error
     enqueue_register_ingress(request_id, context)
 
@@ -222,21 +219,41 @@ def _stage_report(request_id, encoded, org_id, account, report):
 def onprem_upload(request):
     """Stage a report or acknowledge a probe from the authenticated gateway."""
     request_id = uuid4().hex
+    org_id = cluster_id = detail = error_type = None
     try:
         encoded, org_id, account = _gateway_identity(request)
         try:
             report = _read_request(request)
-        except (MultiPartParserError, SuspiciousOperation, ValueError):
-            return JsonResponse({"detail": "Malformed upload request."}, status=HTTPStatus.BAD_REQUEST)
+        except (MultiPartParserError, SuspiciousOperation, ValueError) as error:
+            raise UploadRequestError(HTTPStatus.BAD_REQUEST, "Malformed upload request.") from error
         status = HTTPStatus.OK
         if report is not None:
-            _stage_report(request_id, encoded, org_id, account, report)
+            manifest = _read_report_manifest(report)
+            cluster_id = manifest.cluster_id
+            _stage_report(request_id, encoded, org_id, account, report, manifest)
             status = HTTPStatus.ACCEPTED
     except UploadRequestError as error:
-        return JsonResponse({"detail": error.detail}, status=error.status)
-
-    return JsonResponse(
-        {"request_id": request_id, "upload": {"account_number": account, "org_id": org_id}},
-        status=status,
-        headers={"x-rh-insights-request-id": request_id},
+        detail = error.detail
+        if error.__cause__ is not None:
+            error_type = type(error.__cause__).__name__
+        response = JsonResponse({"detail": detail}, status=error.status)
+    else:
+        response = JsonResponse(
+            {"request_id": request_id, "upload": {"account_number": account, "org_id": org_id}},
+            status=status,
+            headers={"x-rh-insights-request-id": request_id},
+        )
+    log = LOG.warning if response.status_code >= 500 else LOG.info
+    log(
+        log_json(
+            request_id,
+            msg="On-prem upload outcome",
+            request_id=request_id,
+            org_id=org_id,
+            cluster_id=cluster_id,
+            status=response.status_code,
+            detail=detail,
+            error=error_type,
+        )
     )
+    return response

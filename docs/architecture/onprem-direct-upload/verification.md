@@ -1,6 +1,6 @@
 # On-prem upload verification
 
-This run verifies the Koku implementation at commit `2c07c9329`. The [specification](spec.md) was written before implementation. The work proceeded autonomously without a separate spec approval.
+The following checks cover the [direct upload contract](spec.md#acceptance-criteria).
 
 | Spec | Coverage |
 | --- | --- |
@@ -10,15 +10,7 @@ This run verifies the Koku implementation at commit `2c07c9329`. The [specificat
 | U4–U5 | Malformed multipart, gzip boundaries and checksum errors, unsafe or duplicate tar entries, invalid manifests and date ranges, media type, content length and size limits |
 | U6–U7 | Failure injected at each of the three writes yields `503`; failure after writing the marker still yields `202`. Existing staging tests cover marker reconciliation. |
 | U8–U9 | JSON and form probes and all mode combinations for URL registration |
-
-## Local results
-
-- 169 tests passed using PostgreSQL 16.13 and Python 3.11.15. The run included the direct upload, on-prem URL gating, OpenAPI view, staging, staged worker and legacy Kafka suites. Coverage for the new upload module was 181/181 statements and 56/56 branches.
-- All repository pre-commit checks and the Red Hat gitleaks hook passed.
-- The full local parallel run found 5,214 tests and reported results for 3,506 with 5 failures and 268 errors, including closed PostgreSQL connections. The same run on untouched main (`96227f042`) also hit closed connections and then aborted when the runner could not serialize a worker exception. The focused suite passed independently.
-- Four isolated negative controls failed on the intended assertions after separately removing request identity validation, source org scoping, the pending-marker write and the worker's direct-upload scope guard.
-- A local Gunicorn instance received an upload from the [current CMMO streaming encoder](https://github.com/project-koku/koku-metrics-operator/blob/b4fb40ac2bf4bbcb33ae6af2363f3198fa400081/internal/crhchttp/http_cloud_dot_redhat.go#L52-L108) using a Go-generated CMMO-layout archive. It returned `202` with the matching header and body request ID. MinIO held the original bytes, receipt and pending marker. Running the staging reconciler registered the pending row in PostgreSQL using the expected org and direct-upload flag.
-- The local HTTP run used the gateway identity format and loopback connections. Envoy JWT filtering, NetworkPolicy, and report-to-Cost processing remain integration checks for [the operator rollout](plan.md#2-operator-wiring-and-lab-verification). The project targets Python 3.12 in CI.
+| U10 | Structured outcome logs for accepted uploads and expected rejections, including request correlation and exclusion of identity data |
 
 ## Reproduce the focused checks
 
@@ -35,8 +27,4 @@ pipenv run pre-commit run --all-files
 pipenv run pre-commit run --config ~/.config/pre-commit/config.yaml
 ```
 
-The coverage threshold applies to the new upload view, parser and archive validation. The suite exercises the default route configuration and uses an enabled on-prem configuration for the new endpoint. The operator follow-up will test the deployed configuration.
-
-### Python 3.12 archive validation
-
-The CI failure reproduced on Python 3.12.14. Its tar reader bypassed the overridden `TarInfo.frombuf` hook while advancing through an archive. The upload parser now validates each raw header using the public `TarInfo.frombuf` function before reading or skipping the member's body. The malformed-archive matrix rejects non-regular entries, invalid checksums, truncated members and missing terminators on Python 3.11 and 3.12. The focused Django regression suite passed again with full coverage of the upload module.
+The coverage threshold applies to the upload view, parser and archive validation. For gateway and cluster checks, see the [operator rollout plan](plan.md#2-operator-wiring-and-lab-verification).
