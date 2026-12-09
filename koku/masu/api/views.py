@@ -32,6 +32,7 @@ from masu.api.running_celery_tasks import celery_queue_lengths
 from masu.api.running_celery_tasks import celery_queue_tasks
 from masu.api.running_celery_tasks import clear_celery_queues
 from masu.api.running_celery_tasks import running_celery_tasks
+from masu.api.simulate_ocp_split_retry import simulate_ocp_split_retry
 from masu.api.source_cleanup import cleanup
 from masu.api.sources.views import SourcesViewSet
 from masu.api.status import get_status
