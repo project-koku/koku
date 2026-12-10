@@ -17,9 +17,9 @@ The [upload specification](spec.md) defines the CMMO compatibility boundary. The
 
 ### API capacity after retiring Ingress and Kafka
 
-The opt-in rollout uses a dedicated upload Deployment. Each upload holds one Gunicorn worker through multipart parsing, archive validation and object storage. The dedicated workload gives that path its own worker pool and timeout budget.
+The first opt-in rollout used a dedicated upload Deployment. Each upload holds one Gunicorn worker through multipart parsing, archive validation and object storage. The dedicated workload gives that path its own worker pool and timeout budget.
 
-Evaluate serving uploads from the regular Koku API Deployment with one additional replica in the on-prem profile. Account for the resources freed by retiring Ingress, the upload listener and Kafka on Cost-only installations. Compare the two layouts with concurrent uploads and Cost report queries. Record report latency and errors, upload completion and retries, CPU, memory and temporary disk at the target profile limits. A shared deployment would also need to preserve the gateway-only upload boundary and verify its request timeout settings against the supported upload sizes. Use the results to choose the default before retiring the legacy path.
+The working default is the regular Koku API Deployment with one additional replica in the on-prem profile. Retiring Ingress, the listener and Kafka frees much more capacity than the dedicated Deployment uses, so the layout mainly affects isolation, not footprint. The API Deployment needs a NetworkPolicy that admits only the gateway before it serves uploads. Account for the resources freed by retiring Ingress, the upload listener and Kafka on Cost-only installations. Compare the two layouts with concurrent uploads and Cost report queries. Record report latency and errors, upload completion and retries, CPU, memory and temporary disk at the target profile limits. A shared deployment would also need to preserve the gateway-only upload boundary and verify its request timeout settings against the supported upload sizes. Use the results to choose the default before retiring the legacy path.
 
 ## 3. Cutover and retirement
 

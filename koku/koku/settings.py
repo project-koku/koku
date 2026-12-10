@@ -57,7 +57,7 @@ SECRET_KEY = ENVIRONMENT.get_value(
 DEBUG = ENVIRONMENT.bool("DEVELOPMENT", default=False)
 
 ONPREM = ENVIRONMENT.bool("ONPREM", default=False)
-# Enable only on an upload deployment restricted to the authenticated gateway.
+# Enable only on a deployment whose inbound traffic is restricted to the authenticated gateway.
 ONPREM_DIRECT_UPLOAD = ENVIRONMENT.bool("ONPREM_DIRECT_UPLOAD", default=False)
 ONPREM_UPLOAD_MAX_BYTES = ENVIRONMENT.int("ONPREM_UPLOAD_MAX_BYTES", default=100 * 1024 * 1024)
 ONPREM_UPLOAD_PATH = "/api/ingress/v1/upload"
