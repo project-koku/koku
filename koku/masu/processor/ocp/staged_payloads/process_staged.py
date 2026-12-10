@@ -205,7 +205,15 @@ def _enqueue_line_items(request_id, claim_token, report_metas, context):
         release_for_retry(request_id, claim_token, error)
         return
     record_line_item_handoff(request_id, claim_token)
-    LOG.info(log_json(request_id, msg="enqueued staged ingress line items", context=context, queue=str(queue)))
+    LOG.info(
+        log_json(
+            request_id,
+            msg="enqueued staged ingress line items",
+            context=context,
+            queue=str(queue),
+            jira="COST-8282",
+        )
+    )
 
 
 def materialize_report_files(report_metas):
@@ -283,10 +291,11 @@ def _process_staged_line_items(request_id, claim_token, report_metas, heartbeat)
                 log_json(
                     request_id,
                     msg="staged ingress payload processed; manifest line items deferred",
+                    jira="COST-8282",
                 )
             )
         else:
-            LOG.info(log_json(request_id, msg="staged ingress payload processed"))
+            LOG.info(log_json(request_id, msg="staged ingress payload processed", jira="COST-8282"))
     return report_dir
 
 
@@ -335,7 +344,15 @@ def process_staged_ingress_payload(request_id):
         nonlocal payload_path, extract_work_dir
         value = row.payload or {}
         context = {"account": row.account, "org_id": row.org_id, "cluster_id": row.cluster_id}
-        LOG.info(log_json(request_id, msg="processing staged ingress payload", context=context, s3_key=row.s3_key))
+        LOG.info(
+            log_json(
+                request_id,
+                msg="processing staged ingress payload",
+                context=context,
+                s3_key=row.s3_key,
+                jira="COST-8282",
+            )
+        )
         payload_path = download_staged_tarball(row.s3_key, request_id)
         if heartbeat.lost:
             LOG.info(log_json(request_id, msg="ingress staging claim lost during download", context=context))
@@ -355,7 +372,14 @@ def process_staged_ingress_payload(request_id):
             _enqueue_line_items(request_id, claim_token, report_metas, context)
             return
         if mark_processed(request_id, claim_token):
-            LOG.info(log_json(request_id, msg="staged ingress payload skipped line items", context=context))
+            LOG.info(
+                log_json(
+                    request_id,
+                    msg="staged ingress payload skipped line items",
+                    context=context,
+                    jira="COST-8282",
+                )
+            )
 
     try:
         _run_claimed(request_id, claim_token, work)

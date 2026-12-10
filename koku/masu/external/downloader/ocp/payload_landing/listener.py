@@ -94,7 +94,15 @@ def stage_ingress_s3_inbox(request_id, value, context):
     try:
         receipt_key = _receipt_key(request_id)
         if _s3_key_exists(request_id, receipt_key, context):
-            LOG.info(log_json(request_id, msg="ingress payload already stored", context=context, s3_key=receipt_key))
+            LOG.info(
+                log_json(
+                    request_id,
+                    msg="ingress payload already stored",
+                    context=context,
+                    s3_key=receipt_key,
+                    jira="COST-8282",
+                )
+            )
             _copy_s3_key(request_id, receipt_key, _pending_marker_key(request_id), context)
             _enqueue_register_ingress(request_id, context)
             return SUCCESS_CONFIRM_STATUS
@@ -113,7 +121,15 @@ def stage_ingress_s3_inbox(request_id, value, context):
             return FAILURE_CONFIRM_STATUS
 
         s3_key = _store_s3_inbox_objects(request_id, value, payload_path, manifest, context)
-        LOG.info(log_json(request_id, msg="ingress payload stored for registration", context=context, s3_key=s3_key))
+        LOG.info(
+            log_json(
+                request_id,
+                msg="ingress payload stored for registration",
+                context=context,
+                s3_key=s3_key,
+                jira="COST-8282",
+            )
+        )
         _enqueue_register_ingress(request_id, context)
         return SUCCESS_CONFIRM_STATUS
     finally:

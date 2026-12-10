@@ -405,9 +405,11 @@ def handle_message(kmsg):
     # For this unleash flag we will always have to use org{org_id}
     # while testing this path. The listener does not query Customer.
     derived_schema = schema_name_for_org(org_id)
-    # dev_fallback=False until the flag is enabled in Unleash (stacked PRs). Matches DLQ gating.
-    if is_feature_flag_enabled_by_schema(derived_schema, INGRESS_STAGING_LISTENER_FLAG):
+    if is_feature_flag_enabled_by_schema(derived_schema, INGRESS_STAGING_LISTENER_FLAG, dev_fallback=True):
         context["schema"] = derived_schema
+        LOG.info(
+            log_json(request_id, msg="ingress staging listener flag enabled", context=context, jira="COST-8282")
+        )
         return stage_ingress_s3_inbox(request_id, value, context), None, None
 
     schema_name = Customer.objects.filter(org_id=org_id).values_list("schema_name", flat=True).first()
@@ -416,6 +418,14 @@ def handle_message(kmsg):
         context["schema"] = schema_name
         return send_to_dead_letter_queue(request_id, value, schema_name, context), None, None
 
+    LOG.info(
+        log_json(
+            request_id,
+            msg="ingress staging listener flag disabled; using legacy listener",
+            context=context,
+            jira="COST-8282",
+        )
+    )
     # Remove with legacy_message_processing once INGRESS_STAGING_LISTENER_FLAG is confirmed.
     return legacy_message_processing(request_id, value, context)
 
