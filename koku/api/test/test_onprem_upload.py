@@ -7,6 +7,7 @@ import base64
 import gzip
 import io
 import json
+import os
 import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,6 +33,12 @@ REPORT_TYPE = "application/vnd.redhat.hccm.tar+tgz"
 ORG = "1234567"
 ACCOUNT = "10001"
 CLUSTER = "reporting-cluster"
+# Archives from the producers that upload to this endpoint. See data/onprem_upload/README.md.
+PRODUCER_ARCHIVES = {
+    "cmmo-packager.tar.gz": "cmmo-fixture-cluster",
+    "nise-5.4.6.tar.gz": "nise-fixture-cluster",
+}
+FIXTURES = Path(__file__).parent / "data" / "onprem_upload"
 
 
 def make_identity(org=ORG, account=ACCOUNT):
@@ -63,6 +70,30 @@ def make_report(cluster=CLUSTER, *, manifest=True, file_count=1, duplicate=False
     return stream.getvalue()
 
 
+def manifest_entry(cluster=CLUSTER):
+    data = json.dumps({"uuid": str(uuid4()), "cluster_id": cluster, "date": "2026-12-01T00:00:00Z"}).encode()
+    return tar_entry("manifest.json", data)
+
+
+def tar_entry(name, data=b"", member_type=tarfile.REGTYPE, pax=None):
+    """Return one raw tar entry, preceded by a PAX header when pax metadata is given."""
+    member = tarfile.TarInfo(name)
+    member.type = member_type
+    member.size = len(data)
+    member.pax_headers = pax or {}
+    padding = bytes(-len(data) % tarfile.BLOCKSIZE)
+    return member.tobuf(tarfile.PAX_FORMAT if pax else tarfile.USTAR_FORMAT) + data + padding
+
+
+def pax_entry(body, member_type=tarfile.XHDTYPE):
+    """Return a raw PAX header entry with an arbitrary record body."""
+    return tar_entry("././@PaxHeader", body, member_type)
+
+
+def finish_archive(*entries):
+    return gzip.compress(b"".join(entries) + bytes(2 * tarfile.BLOCKSIZE))
+
+
 @override_settings(ONPREM=True, ONPREM_DIRECT_UPLOAD=True, SCHEMA_SUFFIX="")
 class OnPremUploadTests(TestCase):
     @classmethod
@@ -75,6 +106,17 @@ class OnPremUploadTests(TestCase):
                 source_id=source_id,
                 source_type=Provider.PROVIDER_OCP,
                 org_id=org,
+                koku_uuid=str(provider.uuid),
+                provider=provider,
+            )
+        for source_id, cluster in enumerate(PRODUCER_ARCHIVES.values(), start=104):
+            authentication = baker.make(ProviderAuthentication, credentials={"cluster_id": cluster})
+            provider = baker.make(Provider, type=Provider.PROVIDER_OCP, authentication=authentication)
+            baker.make(
+                Sources,
+                source_id=source_id,
+                source_type=Provider.PROVIDER_OCP,
+                org_id=ORG,
                 koku_uuid=str(provider.uuid),
                 provider=provider,
             )
@@ -264,6 +306,7 @@ class OnPremUploadTests(TestCase):
             "second member checksum": raw[: 2 * block] + b"x" + raw[2 * block + 1 :],
             "non-regular member": link.tobuf() + raw,
             "truncated member body": raw[: block + 1],
+            "truncated PAX header": pax_entry(b"11 mtime=1\n")[: block + 5],
             "missing both end blocks": raw[: 4 * block],
             "missing second end block": raw[: 5 * block],
             "trailing nonzero bytes": raw + b"x",
@@ -271,6 +314,86 @@ class OnPremUploadTests(TestCase):
         for name, archive in archives.items():
             with self.subTest(name=name):
                 self.assertEqual(self.post_archive(gzip.compress(archive)).status_code, 400)
+        self.assert_no_staging()
+
+    def test_producer_archives_are_staged_and_extract_in_the_worker(self):
+        for fixture, cluster in PRODUCER_ARCHIVES.items():
+            with self.subTest(fixture=fixture), TemporaryDirectory() as tmp:
+                self.writes.clear()
+                archive = (FIXTURES / fixture).read_bytes()
+                request_id = self.assert_wire_response(self.post_archive(archive), 202)
+                report_key, staged = self.writes[0]
+                self.assertTrue(report_key.endswith(f"/{ORG}/{cluster}/{request_id}.tar.gz"))
+                self.assertEqual(staged, archive)
+                report = Path(tmp, "report.tar.gz")
+                report.write_bytes(staged)
+                with patch.object(processing, "is_feature_flag_enabled_by_schema", return_value=True):
+                    members = processing.extract_tarball_to_directory(request_id, report, {"schema": "org1234567"})
+                self.assertIn("manifest.json", members)
+                self.assertTrue(Path(tmp, "manifest.json").is_file())
+
+    def test_nise_tar_layout_with_long_names_is_accepted(self):
+        # Nise archives a temporary directory with tar.add(directory, arcname=os.sep). Python's
+        # default PAX format then adds a root directory entry, PAX mtime records for fractional
+        # timestamps, and PAX path records for names longer than the USTAR name field.
+        with TemporaryDirectory() as tmp:
+            names = ["manifest.json", f"{uuid4()}_openshift_report_{'x' * 80}.0.csv"]
+            Path(tmp, names[0]).write_text(
+                json.dumps({"uuid": str(uuid4()), "cluster_id": CLUSTER, "date": "2026-12-01"})
+            )
+            Path(tmp, names[1]).write_bytes(b"namespace,usage\nexample,1\n")
+            for name in names:
+                os.utime(Path(tmp, name), (1796927004.5884538, 1796927004.5884538))
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+                archive.add(tmp, arcname=os.sep)
+        with tarfile.open(fileobj=io.BytesIO(stream.getvalue())) as archive:
+            members = archive.getmembers()
+        self.assertEqual(members[0].name, "")
+        self.assertTrue(all("mtime" in member.pax_headers for member in members))
+        self.assertTrue(any("path" in member.pax_headers for member in members))
+        self.assert_wire_response(self.post_archive(stream.getvalue()), 202)
+
+    def test_unsafe_tar_metadata_is_rejected(self):
+        manifest = manifest_entry()
+        root = tar_entry("", member_type=tarfile.DIRTYPE)
+        usage = b"namespace,usage\n"
+        archives = {
+            "PAX path traversal": [tar_entry("usage.csv", usage, pax={"path": "../usage.csv"}), manifest],
+            "PAX nested path": [tar_entry("usage.csv", usage, pax={"path": "reports/usage.csv"}), manifest],
+            "PAX path to duplicate manifest": [manifest, tar_entry("usage.csv", usage, pax={"path": "manifest.json"})],
+            "PAX size override": [tar_entry("usage.csv", usage, pax={"size": "1"}), manifest],
+            "PAX link path": [tar_entry("usage.csv", usage, pax={"linkpath": "/etc/passwd"}), manifest],
+            "PAX owner metadata": [tar_entry("usage.csv", usage, pax={"uname": "root"}), manifest],
+            "PAX charset switch": [tar_entry("usage.csv", usage, pax={"hdrcharset": "BINARY"}), manifest],
+            "PAX malformed mtime": [tar_entry("usage.csv", usage, pax={"mtime": "soon"}), manifest],
+            "PAX record without length": [pax_entry(b"mtime=1\n"), tar_entry("usage.csv", usage), manifest],
+            "PAX record length": [pax_entry(b"99 mtime=1\n"), tar_entry("usage.csv", usage), manifest],
+            "PAX record terminator": [pax_entry(b"11 mtime=1x"), tar_entry("usage.csv", usage), manifest],
+            "PAX record without value": [pax_entry(b"9 mtime1\n"), tar_entry("usage.csv", usage), manifest],
+            "PAX duplicate key": [pax_entry(b"11 mtime=1\n11 mtime=2\n"), tar_entry("usage.csv", usage), manifest],
+            "PAX oversized header": [pax_entry(b"%d path=" % 520 + b"a" * 511 + b"\n"), manifest],
+            "PAX header before end": [manifest, pax_entry(b"11 mtime=1\n")],
+            "PAX header chain": [pax_entry(b"11 mtime=1\n"), pax_entry(b"11 mtime=1\n"), manifest],
+            "PAX header before link": [
+                pax_entry(b"11 mtime=1\n"),
+                tar_entry("link", member_type=tarfile.SYMTYPE),
+                manifest,
+            ],
+            "global PAX header": [pax_entry(b"11 mtime=1\n", tarfile.XGLTYPE), manifest],
+            "GNU long name": [tar_entry("././@LongLink", b"manifest.json\0", tarfile.GNUTYPE_LONGNAME), manifest],
+            "nested directory": [tar_entry("reports", member_type=tarfile.DIRTYPE), manifest],
+            "dot directory with nested names": [
+                tar_entry("./", member_type=tarfile.DIRTYPE),
+                tar_entry("./manifest.json", manifest[512:].rstrip(b"\0")),
+            ],
+            "root directory after a file": [manifest, root],
+            "second root directory": [root, root, manifest],
+            "root directory with data": [tar_entry("", b"x", tarfile.DIRTYPE), manifest],
+        }
+        for name, entries in archives.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.post_archive(finish_archive(*entries)).status_code, 400)
         self.assert_no_staging()
 
     def test_tar_padding_counts_toward_expanded_budget(self):

@@ -41,6 +41,13 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9._-]{1,128}")
 MULTIPART_OVERHEAD = 1024 * 1024
 PROBE_MAX_BYTES = 16 * 1024
 TAR_BLOCK = bytes(tarfile.BLOCKSIZE)
+# Each counted tar member may add its header, body padding, and one PAX header and body block.
+TAR_MEMBER_OVERHEAD = 4 * tarfile.BLOCKSIZE
+# Python's tarfile writes these PAX records for flat report archives. Other records can
+# change a member's size, type, link target, owner, or header decoding, so they are rejected.
+PAX_KEYS = frozenset(("atime", "ctime", "mtime", "path"))
+PAX_RECORD = re.compile(rb"([1-9][0-9]{0,2}) ")
+PAX_TIME = re.compile(r"[0-9]{1,20}(?:\.[0-9]{1,20})?")
 
 
 class UploadRequestError(Exception):
@@ -149,47 +156,106 @@ class _ReportManifest(Manifest):
             raise ValueError("Report spans more than 366 days")
 
 
+def _padded_size(size):
+    return -(-size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+
+
+def _read_pax_records(data):
+    """Return allowed PAX records, rejecting anything Python's tarfile would read differently."""
+    records = {}
+    while data:
+        if not (match := PAX_RECORD.match(data)):
+            raise ValueError("Invalid PAX record length")
+        length = int(match[1])
+        record, data = data[:length], data[length:]
+        key, separator, value = record[match.end() : -1].partition(b"=")
+        if len(record) != length or not record.endswith(b"\n") or not separator:
+            raise ValueError("Invalid PAX record")
+        key, value = key.decode("ascii"), value.decode("utf-8")
+        if key not in PAX_KEYS or key in records:
+            raise ValueError("Unsupported PAX record")
+        if key != "path" and not PAX_TIME.fullmatch(value):
+            raise ValueError("Invalid PAX timestamp")
+        records[key] = value
+    return records
+
+
+def _read_pax_header(stream, member):
+    if not 0 < member.size <= tarfile.BLOCKSIZE:
+        raise ValueError("Invalid PAX header")
+    data = stream.read(member.size)
+    if len(data) != member.size:
+        raise ValueError("Truncated PAX header")
+    records = _read_pax_records(data)
+    _skip_tar_data(stream, _padded_size(member.size) - member.size)
+    return records
+
+
+def _is_root_directory(member, name, position):
+    if member.type != tarfile.DIRTYPE:
+        return False
+    if position != 1 or name != "" or member.size != 0:
+        raise ValueError("Report may contain only a leading root directory")
+    return True
+
+
+def _iter_tar_members(stream):
+    """Yield each member header and its effective name; the caller consumes the member body."""
+    # Read raw headers and apply the allowed PAX path here, as the worker's tarfile will.
+    pax = None
+    while header := stream.read(tarfile.BLOCKSIZE):
+        if header == TAR_BLOCK:
+            if pax is not None:
+                raise ValueError("PAX header without a member")
+            _check_tar_end(stream)
+            return
+        member = tarfile.TarInfo.frombuf(header, tarfile.ENCODING, "surrogateescape")
+        if member.type == tarfile.XHDTYPE:
+            if pax is not None:
+                raise ValueError("Invalid PAX header")
+            pax = _read_pax_header(stream, member)
+            continue
+        yield member, pax.get("path", member.name) if pax else member.name
+        pax = None
+    raise ValueError("Missing tar end marker")
+
+
 def _read_tar_manifest(stream):
     member_names = set()
     total_bytes = 0
     manifest_data = None
-    block_size = tarfile.BLOCKSIZE
-    # CMMO's addFileToTarWriter uses short ASCII basenames and whole-second
-    # timestamps. Test its output here before changing names or tar format.
-    # Read raw headers so extensions cannot override a member's name or size.
-    while header := stream.read(block_size):
-        if header == TAR_BLOCK:
-            break
-        member = tarfile.TarInfo.frombuf(header, tarfile.ENCODING, "surrogateescape")
+    # CMMO writes flat USTAR regular files. Nise archives a temporary directory as "/",
+    # so Python's tarfile adds an unnamed root directory entry first and PAX records for
+    # fractional mtimes and long names. Accept only those additions to flat archives.
+    for position, (member, name) in enumerate(_iter_tar_members(stream), start=1):
+        if position > Config.OCP_INGRESS_MAX_TAR_MEMBERS:
+            raise UploadTooLarge()
+        if _is_root_directory(member, name, position):
+            continue
         if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.size < 0:
             raise ValueError("Report must contain regular files")
-        if member.name in member_names:
+        if name in member_names:
             raise ValueError("Duplicate report file")
-        member_names.add(validate_safe_path_component(member.name, "report file"))
+        member_names.add(validate_safe_path_component(name, "report file"))
         total_bytes += member.size
-        if len(member_names) > Config.OCP_INGRESS_MAX_TAR_MEMBERS:
-            raise UploadTooLarge()
         if total_bytes > Config.OCP_INGRESS_MAX_UNCOMPRESSED_BYTES:
             raise UploadTooLarge()
 
-        remaining = ((member.size + block_size - 1) // block_size) * block_size
-        if member.name == MANIFEST_JSON:
+        remaining = _padded_size(member.size)
+        if name == MANIFEST_JSON:
             if member.size > MAX_MANIFEST_BYTES:
                 raise UploadTooLarge()
             manifest_data = stream.read(member.size)
             remaining -= len(manifest_data)
         _skip_tar_data(stream, remaining)
-    else:
-        raise ValueError("Missing tar end marker")
-    _check_tar_end(stream)
     if manifest_data is None:
         raise ValueError("Missing report manifest")
     return _ReportManifest.model_validate_json(manifest_data)
 
 
 def _read_report_manifest(report):
-    # Each tar member adds a header and up to one block of padding.
-    limit = Config.OCP_INGRESS_MAX_UNCOMPRESSED_BYTES + 1024 * Config.OCP_INGRESS_MAX_TAR_MEMBERS + tarfile.RECORDSIZE
+    max_overhead = TAR_MEMBER_OVERHEAD * Config.OCP_INGRESS_MAX_TAR_MEMBERS
+    limit = Config.OCP_INGRESS_MAX_UNCOMPRESSED_BYTES + max_overhead + tarfile.RECORDSIZE
     try:
         with gzip.GzipFile(fileobj=report) as stream:
             manifest = _read_tar_manifest(_BoundedReader(stream, limit))
