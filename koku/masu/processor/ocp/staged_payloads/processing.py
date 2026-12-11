@@ -369,7 +369,7 @@ def extract_payload(payload_path, request_id, b64_identity, context, local_repor
     )
     org_id = context["org_id"]
     source = utils.get_source_and_provider_from_cluster_id(manifest.cluster_id, org_id=org_id)
-    if not source:
+    if not source and not context.get("onprem_direct_upload"):
         schema_name_for_flag = Customer.objects.filter(org_id=org_id).values_list("schema_name", flat=True).first()
         if schema_name_for_flag and is_feature_flag_enabled_by_schema(
             schema_name_for_flag, CROSS_ORG_CLUSTER_LOOKUP_FLAG
