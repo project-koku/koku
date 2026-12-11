@@ -46,6 +46,8 @@ class OCPLineItemBase(models.Model):
     # Manifest tracking
     manifestid = models.CharField(max_length=256, null=True)
     reportnumhours = models.IntegerField(null=True)
+    # CSV stem for on-prem same-part replace (size-split siblings differ by counter)
+    source_file = models.CharField(max_length=256, null=True)
 
 
 class OCPPodUsageLineItem(OCPLineItemBase):

@@ -196,6 +196,52 @@ class OCPReportParquetProcessor(ReportParquetProcessorBase):
                 )
                 raise ReportsAlreadyProcessed
 
+    def delete_by_source_file_postgres(self, start_date, source_file):
+        """Delete prior rows for the same CSV stem before on-prem re-insert.
+
+        Size-split siblings use different source_file values and are left alone.
+        """
+        from koku.reportdb_accessor import get_report_db_accessor
+
+        if not source_file:
+            return
+
+        start_date_str = str(start_date)
+        table_names = self.get_table_names_for_delete()
+        total_deleted = 0
+
+        for table_name in table_names:
+            check_table_sql = get_report_db_accessor().get_table_check_sql(table_name, self._schema_name)
+            with get_report_db_accessor().connect(schema=self._schema_name) as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute(check_table_sql)
+                    if not cursor.fetchone():
+                        continue
+
+            delete_sql = get_report_db_accessor().get_delete_day_by_source_file_sql(
+                self._schema_name,
+                table_name,
+                self._provider_uuid,
+                self._year,
+                self._month,
+                start_date_str,
+                source_file,
+            )
+            with get_report_db_accessor().connect(schema=self._schema_name) as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute(delete_sql)
+                    total_deleted += cursor.rowcount
+
+        LOG.info(
+            log_json(
+                msg="deleted same source_file rows from postgres (OCP)",
+                deleted_rows=total_deleted,
+                start_date=start_date_str,
+                source_file=source_file,
+                manifest_id=str(self._manifest_id) if self._manifest_id is not None else None,
+            )
+        )
+
     def create_bill(self, bill_date):
         """Create bill postgres entry."""
         if isinstance(bill_date, str):
@@ -251,6 +297,8 @@ class OCPReportParquetProcessor(ReportParquetProcessorBase):
 
         data_frame["reportnumhours"] = metadata["ReportNumHours"]
         data_frame["manifestid"] = str(metadata.get("ManifestId") or self._manifest_id)
+        if metadata.get("SourceFile") is not None:
+            data_frame["source_file"] = metadata["SourceFile"]
 
         model = self.self_hosted_line_item_model
         if not model:

@@ -41,6 +41,9 @@ OCP_ON_CLOUD_MONTH_WIDE_MATCHED_TAGS_FLAG = "cost-management.backend.ocp-on-clou
 OCP_ON_CLOUD_PG_IDEMPOTENT_DELETE_FLAG = "cost-management.backend.ocp_on_cloud_pg_idempotent_delete"
 OCP_ON_CLOUD_SINGLE_FLIGHT_FLAG = "cost-management.backend.ocp_on_cloud_single_flight"
 OCP_REPORT_RATE_LIMIT_FLAG = "cost-management.backend.rate-limit-ocp-report-queries"
+OCP_SELF_HOSTED_SOURCE_FILE_REPLACE_FLAG = (
+    "cost-management.backend.enable_ocp_self_hosted_source_file_replace"
+)
 OCP_SPECIAL_MATCHED_TAGS_FROM_SUMMARY_FLAG = "cost-management.backend.ocp-special-matched-tags-from-summary"
 OCP_TAG_MAPPING_DIAGNOSTICS_FLAG = "cost-management.backend.ocp_tag_mapping_diagnostics"
 OCP_TAG_MAPPING_MATERIALIZED_CANDIDATES_FLAG = "cost-management.backend.ocp_tag_mapping_materialized_candidates"
@@ -124,6 +127,13 @@ def is_ocp_on_cloud_summary_disabled(schema):  # pragma: no cover
 def is_ocp_on_cloud_month_wide_matched_tags_enabled(schema):  # pragma: no cover
     """Use one month-wide Trino matched-tags query, cached per cluster and cloud source."""
     return is_feature_flag_enabled_by_schema(schema, OCP_ON_CLOUD_MONTH_WIDE_MATCHED_TAGS_FLAG, dev_fallback=True)
+
+
+def is_ocp_self_hosted_source_file_replace_enabled(schema):  # pragma: no cover
+    """Delete same CSV stem rows before on-prem OCP rewrite (idempotent split/retry)."""
+    return is_feature_flag_enabled_by_schema(
+        schema, OCP_SELF_HOSTED_SOURCE_FILE_REPLACE_FLAG, dev_fallback=True
+    )
 
 
 def is_cost_model_writes_disabled(schema):  # pragma: no cover
