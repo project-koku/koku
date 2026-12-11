@@ -2170,8 +2170,8 @@ class KafkaMsgHandlerTest(MasuTestCase):
                 download.read_manifest_from_tarball("test_request_id", tarball_path, {})
 
     def test_read_manifest_from_tarball_rejects_oversized_manifest(self):
-        """Test that a manifest.json exceeding _MAX_MANIFEST_BYTES raises KafkaMsgHandlerError."""
-        oversized_content = b"x" * (download._MAX_MANIFEST_BYTES + 1)
+        """Test that a manifest.json exceeding MAX_MANIFEST_BYTES raises KafkaMsgHandlerError."""
+        oversized_content = b"x" * (download.MAX_MANIFEST_BYTES + 1)
         tar_bytes_io = io.BytesIO()
         with tarfile.open(fileobj=tar_bytes_io, mode="w") as tar:
             member_info = tarfile.TarInfo(name="manifest.json")

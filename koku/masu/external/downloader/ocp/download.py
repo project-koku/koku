@@ -28,7 +28,7 @@ from masu.prometheus_stats import OCP_INGRESS_DOWNLOAD_GUARDRAIL_COUNTER
 from masu.util.ocp import common as utils
 
 LOG = logging.getLogger(__name__)
-_MAX_MANIFEST_BYTES = 10 * 1_024 * 1_024  # 10 MB — orders of magnitude above any real manifest
+MAX_MANIFEST_BYTES = 10 * 1_024 * 1_024  # 10 MB — orders of magnitude above any real manifest
 _CONNECT_TIMEOUT_SECONDS = 10
 _READ_TIMEOUT_SECONDS = 60
 _TOTAL_DOWNLOAD_TIMEOUT_SECONDS = Config.OCP_INGRESS_DOWNLOAD_TIMEOUT_SECONDS
@@ -119,9 +119,9 @@ def read_manifest_from_tarball(request_id, tarball_path, context) -> utils.Manif
             manifest_file = mytar.extractfile(manifest_member)
             if manifest_file is None:
                 raise KafkaMsgHandlerError("No manifest found in payload.")
-            manifest_data = manifest_file.read(_MAX_MANIFEST_BYTES + 1)
-            if len(manifest_data) > _MAX_MANIFEST_BYTES:
-                raise ValueError(f"manifest.json exceeds maximum allowed size of {_MAX_MANIFEST_BYTES} bytes")
+            manifest_data = manifest_file.read(MAX_MANIFEST_BYTES + 1)
+            if len(manifest_data) > MAX_MANIFEST_BYTES:
+                raise ValueError(f"manifest.json exceeds maximum allowed size of {MAX_MANIFEST_BYTES} bytes")
             return utils.Manifest.model_validate_json(manifest_data)
     except (ReadError, EOFError, OSError, ValueError) as error:
         msg = f"Unable to read manifest from tar file {tarball_path}. Reason: {str(error)}"

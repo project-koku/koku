@@ -65,6 +65,10 @@
         {
             "name": "Optimizations",
             "description": "Resource Optimization for Openshift"
+        },
+        {
+            "name": "On-prem Upload",
+            "description": "CMMO report uploads on self-hosted Cost Management"
         }
     ],
     "paths": {
@@ -7411,6 +7415,175 @@
         },
         "/recommendations/openshift/{recommendation-id}": {
             "$ref": "/api/cost-management/v1/recommendations/openshift/openapi.json#/paths/~1recommendations~1openshift~1%7Brecommendation-id%7D"
+        },
+        "/upload": {
+            "servers": [
+                {
+                    "url": "https://{gateway}/api/ingress/v1",
+                    "description": "On-prem Cost Management gateway with the direct Koku backend enabled",
+                    "variables": {
+                        "gateway": {
+                            "default": "cost-gateway.example.com"
+                        }
+                    }
+                }
+            ],
+            "post": {
+                "tags": [
+                    "On-prem Upload"
+                ],
+                "operationId": "uploadOnPremCostReport",
+                "summary": "Stage a CMMO report for processing",
+                "description": "Upload a gzip-compressed tarball for a registered OpenShift source in the authenticated organization. A Content-Length header is required. Authenticated connectivity probes return 200 without storing a report.",
+                "security": [
+                    {
+                        "onprem_gateway_bearer": []
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "file": {
+                                        "type": "string",
+                                        "format": "binary",
+                                        "description": "CMMO report archive"
+                                    },
+                                    "upload": {
+                                        "type": "string",
+                                        "format": "binary",
+                                        "description": "Fallback archive field"
+                                    },
+                                    "test": {
+                                        "type": "string",
+                                        "enum": [
+                                            "test"
+                                        ],
+                                        "description": "Connectivity probe"
+                                    }
+                                },
+                                "anyOf": [
+                                    {
+                                        "required": [
+                                            "file"
+                                        ]
+                                    },
+                                    {
+                                        "required": [
+                                            "upload"
+                                        ]
+                                    },
+                                    {
+                                        "required": [
+                                            "test"
+                                        ]
+                                    }
+                                ]
+                            },
+                            "encoding": {
+                                "file": {
+                                    "contentType": "application/vnd.redhat.hccm.tar+tgz"
+                                },
+                                "upload": {
+                                    "contentType": "application/vnd.redhat.hccm.tar+tgz"
+                                }
+                            }
+                        },
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "test"
+                                ],
+                                "properties": {
+                                    "test": {
+                                        "type": "string",
+                                        "enum": [
+                                            "test"
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "test"
+                                ],
+                                "properties": {
+                                    "test": {
+                                        "type": "string",
+                                        "enum": [
+                                            "test"
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Connectivity probe succeeded.",
+                        "headers": {
+                            "x-rh-insights-request-id": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/OnPremUploadResponse"
+                                }
+                            }
+                        }
+                    },
+                    "202": {
+                        "description": "Report and pending marker are durably staged for asynchronous processing.",
+                        "headers": {
+                            "x-rh-insights-request-id": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/OnPremUploadResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Malformed request, archive, or manifest."
+                    },
+                    "401": {
+                        "description": "Missing or invalid gateway identity or bearer token."
+                    },
+                    "409": {
+                        "description": "No ready source for this reporting cluster in the authenticated organization."
+                    },
+                    "411": {
+                        "description": "Content-Length is required."
+                    },
+                    "413": {
+                        "description": "Request, compressed archive, or expanded archive exceeds the upload limits."
+                    },
+                    "415": {
+                        "description": "Unsupported request or report media type."
+                    },
+                    "503": {
+                        "description": "Report could not be durably staged. The client can retry."
+                    }
+                }
+            }
         }
     },
     "externalDocs": {
@@ -7752,6 +7925,12 @@
                 "type": "http",
                 "description": "Use service account authentication to access this API. See the cost management documentation for details.",
                 "scheme": "basic"
+            },
+            "onprem_gateway_bearer": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "JWT",
+                "description": "Keycloak access token validated by the on-prem Envoy gateway."
             }
         },
         "schemas": {
@@ -13182,6 +13361,33 @@
                         }
                     }
                 ]
+            },
+            "OnPremUploadResponse": {
+                "type": "object",
+                "required": [
+                    "request_id",
+                    "upload"
+                ],
+                "properties": {
+                    "request_id": {
+                        "type": "string"
+                    },
+                    "upload": {
+                        "type": "object",
+                        "required": [
+                            "account_number",
+                            "org_id"
+                        ],
+                        "properties": {
+                            "account_number": {
+                                "type": "string"
+                            },
+                            "org_id": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
             }
         }
     }
