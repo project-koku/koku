@@ -34,6 +34,7 @@ from reporting.models import OCPUsageLineItemDailySummary
 from reporting.provider.ocp.models import OCPCostSummaryByNodeP
 from reporting.provider.ocp.models import OCPCostSummaryByProjectP
 from reporting.provider.ocp.models import OCPCostSummaryP
+from reporting.provider.ocp.models import OCPCostUIBreakDownP
 from reporting.provider.ocp.models import OCPGpuSummaryP
 from reporting.provider.ocp.models import OCPNetworkSummaryByNodeP
 from reporting.provider.ocp.models import OCPNetworkSummaryByProjectP
@@ -263,6 +264,9 @@ class OCPProviderMap(ProviderMap):
                         "operation": "exact",
                         "custom": ProviderAccessor(Provider.PROVIDER_OCP).infrastructure_key_list,
                     },
+                    "path": {"field": "path", "operation": "startswith"},
+                    "depth": {"field": "depth", "operation": "exact"},
+                    "top_category": {"field": "top_category", "operation": "exact"},
                 },
                 "group_by_options": ["cluster", "project", "node", "persistentvolumeclaim", "storageclass"],
                 "tag_column": "pod_labels",  # default for if a report type does not have a tag_column
@@ -1302,6 +1306,54 @@ class OCPProviderMap(ProviderMap):
                         "sum_columns": ["usage", "request", "limit", "sup_total", "cost_total", "infra_total"],
                     },
                     "tags": {"default_ordering": {"cost_total": "desc"}},
+                    "cost_breakdown": {
+                        "tables": {"query": OCPCostUIBreakDownP},
+                        # The table holds every level of the tree: the totals are those of the leaves (the
+                        # per-rate rows, the only ones with a namespace), so each cost counts once. Amounts
+                        # are stored in the cost model's currency; exchange_rate (annotated by the query
+                        # handler per source and month) converts them to the requested currency.
+                        "aggregates": {
+                            "cost_value": Coalesce(
+                                Sum(
+                                    F("cost_value") * Coalesce("exchange_rate", Value(1, output_field=DecimalField())),
+                                    filter=Q(namespace__isnull=False),
+                                ),
+                                Value(0, output_field=DecimalField()),
+                            ),
+                            "distributed_cost": Coalesce(
+                                Sum(
+                                    F("distributed_cost")
+                                    * Coalesce("exchange_rate", Value(1, output_field=DecimalField())),
+                                    filter=Q(namespace__isnull=False),
+                                ),
+                                Value(0, output_field=DecimalField()),
+                            ),
+                        },
+                        "default_ordering": {"path": "asc"},
+                        "annotations": {
+                            "path": F("path"),
+                            "depth": F("depth"),
+                            "parent_path": F("parent_path"),
+                            "top_category": F("top_category"),
+                            "breakdown_category": F("breakdown_category"),
+                            "custom_name": F("custom_name"),
+                            "metric_type": F("metric_type"),
+                            "cost_model_rate_type": F("cost_model_rate_type"),
+                            # Sums: a date bucket (a month) holds one row per day for each path. As plain
+                            # fields they joined the GROUP BY and kept every day apart.
+                            "cost_value": Sum(
+                                F("cost_value") * Coalesce("exchange_rate", Value(1, output_field=DecimalField()))
+                            ),
+                            "distributed_cost": Sum(
+                                F("distributed_cost")
+                                * Coalesce("exchange_rate", Value(1, output_field=DecimalField()))
+                            ),
+                        },
+                        "group_by_options": ["cluster", "project", "node"],
+                        "filter": [{}],
+                        "cost_units_key": "raw_currency",
+                        "sum_columns": ["cost_value", "distributed_cost"],
+                    },
                 },
                 "start_date": "usage_start",
                 "tables": {"query": OCPUsageLineItemDailySummary},
@@ -1358,6 +1410,14 @@ class OCPProviderMap(ProviderMap):
             },
             "gpu": {
                 "default": OCPGpuSummaryP,
+            },
+            "cost_breakdown": {
+                "default": OCPCostUIBreakDownP,
+                ("cluster",): OCPCostUIBreakDownP,
+                ("project",): OCPCostUIBreakDownP,
+                ("node",): OCPCostUIBreakDownP,
+                ("cluster", "project"): OCPCostUIBreakDownP,
+                ("cluster", "node"): OCPCostUIBreakDownP,
             },
         }
         super().__init__(provider, report_type, schema_name)

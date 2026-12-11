@@ -47,11 +47,13 @@ from masu.util.common import SummaryRangeConfig
 from reporting.models import OCPUsageLineItemDailySummary
 from reporting.provider.all.models import EnabledTagKeys
 from reporting.provider.all.models import TagMapping
+from reporting.provider.ocp.models import COST_BREAKDOWN_UI_SUMMARY_TABLE
 from reporting.provider.ocp.models import OCPCluster
 from reporting.provider.ocp.models import OCPNode
 from reporting.provider.ocp.models import OCPProject
 from reporting.provider.ocp.models import OCPPVC
 from reporting.provider.ocp.models import OCPUsageReportPeriod
+from reporting.provider.ocp.models import UI_SUMMARY_TABLES
 
 LOG = logging.getLogger(__name__)
 
@@ -1513,6 +1515,64 @@ class OCPReportDBAccessorTest(MasuTestCase):
     @patch("masu.database.ocp_report_db_accessor.pkgutil.get_data")
     @patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor._execute_raw_sql_query")
     @patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor._execute_trino_multipart_sql_query")
+    def test_gpu_previous_month_follows_the_run_decision_not_the_clock(
+        self,
+        mock_trino_execute,
+        mock_sql_execute,
+        mock_data_get,
+        mock_table_exists,
+        mock_has_gpu_data,
+    ):
+        """The run's previous_month_distribution decides, not the day the distribution runs (S7a).
+
+        A deferred day-2 run firing on the 3rd still distributes the previous month; a run that
+        started on the 1st (and so did not lock the previous month) does not, even past midnight.
+        """
+        start_date = self.dh.this_month_start.date()
+        end_date = self.dh.this_month_end.date()
+        for day, decision, expected in ((3, True, True), (2, False, False)):
+            with self.subTest(day=day, decision=decision):
+                masu_database, mock_jinja = self._setup_distributed_cost_sql_mocks(start_date, end_date)
+                mock_data_get.reset_mock()
+                mock_trino_execute.reset_mock()
+                with (
+                    self.accessor as acc,
+                    patch("masu.database.ocp_report_db_accessor.DateHelper") as mock_dh_class,
+                    patch("masu.database.ocp_report_db_accessor.OCPUsageLineItemDailySummary.objects") as mock_qs,
+                ):
+                    mock_qs.filter.return_value.exists.return_value = False
+                    mock_dh = Mock()
+                    mock_dh.parse_to_date.return_value = start_date
+                    mock_dh.now_utc = self.dh.now.replace(day=day)
+                    mock_dh.last_month_start = self.dh.last_month_start
+                    mock_dh.last_month_end = self.dh.last_month_end
+                    mock_dh_class.return_value = mock_dh
+
+                    acc.prepare_query = mock_jinja
+                    summary_range = SummaryRangeConfig(
+                        start_date=start_date, end_date=end_date, previous_month_distribution=decision
+                    )
+                    acc.populate_distributed_cost_sql(
+                        summary_range,
+                        self.ocp_test_provider_uuid,
+                        {"worker_cost": True, "platform_cost": True, "gpu_unallocated": True},
+                        use_rtu=True,
+                    )
+                    gpu_call = call(
+                        masu_database,
+                        "trino_sql/openshift/cost_model/distribute_cost/distribute_unallocated_gpu_cost_rtu.sql",
+                    )
+                    self.assertEqual(gpu_call in mock_data_get.call_args_list, expected)
+                    self.assertEqual(summary_range.summarize_previous_month, expected)
+
+    @patch(
+        "masu.database.ocp_report_db_accessor.OCPReportDBAccessor._reporting_period_has_gpu_data",
+        return_value=True,
+    )
+    @patch("masu.util.ocp.common.trino_table_exists", return_value=True)
+    @patch("masu.database.ocp_report_db_accessor.pkgutil.get_data")
+    @patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor._execute_raw_sql_query")
+    @patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor._execute_trino_multipart_sql_query")
     def test_natural_finalization_not_affected_by_guard(
         self,
         mock_trino_execute,
@@ -2275,6 +2335,25 @@ class OCPReportDBAccessorTest(MasuTestCase):
         mock_psql.assert_not_called()
         mock_gpu_populate.assert_called_once()
         mock_virt_populate.assert_not_called()
+
+    @patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor._populate_cost_breakdown_ui_summary_table")
+    @patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor._populate_virtualization_ui_summary_table")
+    @patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor._populate_gpu_ui_summary_table_with_usage_only")
+    @patch("masu.database.ocp_report_db_accessor.OCPReportDBAccessor._prepare_and_execute_raw_sql_query")
+    def test_populate_ui_summary_tables_rebuilds_cost_breakdown_only_when_asked(
+        self, mock_psql, mock_gpu_populate, mock_virt_populate, mock_breakdown
+    ):
+        """By default (report summaries) the cost breakdown is left alone; the cost model update asks for it."""
+        summary_range = SummaryRangeConfig(start_date=self.dh.this_month_start.date(), end_date=self.dh.today.date())
+        with self.accessor as acc:
+            acc.populate_ui_summary_tables(summary_range, self.ocp_provider_uuid)
+            mock_breakdown.assert_not_called()
+            rebuilt = {call.args[0] for call in mock_psql.call_args_list}
+            self.assertNotIn(COST_BREAKDOWN_UI_SUMMARY_TABLE, rebuilt)
+            self.assertIn("reporting_ocp_cost_summary_p", rebuilt)
+
+            acc.populate_ui_summary_tables(summary_range, self.ocp_provider_uuid, tables=UI_SUMMARY_TABLES)
+            mock_breakdown.assert_called_once()
 
     @patch(
         "masu.database.ocp_report_db_accessor.OCPReportDBAccessor.schema_exists_trino",

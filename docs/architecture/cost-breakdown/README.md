@@ -575,6 +575,7 @@ open questions on this decision set.
 | [api-and-frontend.md](./api-and-frontend.md) | DD | Cost model API changes (`custom_name`, dual-write), new breakdown endpoint, frontend components, export integration |
 | [phased-delivery.md](./phased-delivery.md) | DD | 5-phase plan with per-phase artifacts, validation criteria, rollback strategy, risk register |
 | [risk-register.md](./risk-register.md) | Ref | Consolidated risk register (R1-R20), decision rationales, benchmarking plan, phase matrix |
+| [metering.md](./metering.md) | DD | Metering on `rates_to_usage` ([COST-7529](https://redhat.atlassian.net/browse/COST-7529)): metered quantity, rate applied and zero-rate rows per price list rate; schema, per-writer quantities, API fields, plan |
 | [open-concerns.md](./open-concerns.md) | Ref | Concerns register (all resolved): 5 concerns with due diligence findings, Gaps A-F closed with conservative defaults in `api-and-frontend.md`. |
 | [test-plan.md](./test-plan.md) | QA | IEEE 829 test plan for Phase 1: 7 TDD phases, 68 test cases, 7 checkpoints, 12 due diligence findings. |
 

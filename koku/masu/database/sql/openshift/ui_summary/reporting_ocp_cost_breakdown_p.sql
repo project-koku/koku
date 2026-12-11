@@ -18,6 +18,18 @@ WHERE usage_start >= {{start_date}}::date
 ;
 
 -- Step 1: Depth 4 -- project per-rate leaves (usage costs from RTU)
+WITH distributed_sources AS (
+    -- The distributions that ran, per day: their source namespaces' cost is overhead that day.
+    SELECT DISTINCT usage_start, monthly_cost_type AS distribution
+    FROM {{schema | sqlsafe}}.rates_to_usage
+    WHERE usage_start >= {{start_date}}::date
+        AND usage_start <= {{end_date}}::date
+        AND source_uuid = {{source_uuid}}::uuid
+        AND monthly_cost_type IN (
+            'worker_distributed', 'platform_distributed', 'gpu_distributed',
+            'unattributed_storage', 'unattributed_network'
+        )
+)
 INSERT INTO {{schema | sqlsafe}}.reporting_ocp_cost_breakdown_p (
     id, usage_start, usage_end, source_uuid, cluster_id, cluster_alias,
     namespace, node, cost_category_id, custom_name, metric_type,
@@ -46,7 +58,10 @@ SELECT
        AND raw_currency IS NOT NULL),
     'project.' || CASE WHEN r.metric_type = 'markup' THEN 'markup'
                        ELSE 'usage_cost'
-                  END || '.' || r.custom_name,
+                  END
+        || '.' || COALESCE(NULLIF(r.namespace, ''), 'unknown-namespace')
+        || CASE WHEN r.node IS NOT NULL AND r.node != '' THEN '.' || r.node ELSE '' END
+        || '.' || r.custom_name,
     4,
     'project.' || CASE WHEN r.metric_type = 'markup' THEN 'markup'
                        ELSE 'usage_cost'
@@ -56,18 +71,45 @@ SELECT
 FROM {{schema | sqlsafe}}.rates_to_usage r
 LEFT JOIN {{schema | sqlsafe}}.reporting_ocp_cost_category cc
     ON r.cost_category_id = cc.id
+LEFT JOIN distributed_sources ds
+    ON ds.usage_start = r.usage_start
+    AND ds.distribution = CASE
+        WHEN cc.name = 'Platform' THEN 'platform_distributed'
+        WHEN r.namespace = 'Worker unallocated' THEN 'worker_distributed'
+        WHEN r.namespace = 'Storage unattributed' THEN 'unattributed_storage'
+        WHEN r.namespace = 'Network unattributed' THEN 'unattributed_network'
+        WHEN r.namespace = 'GPU unallocated' THEN 'gpu_distributed'
+    END
 WHERE r.usage_start >= {{start_date}}::date
     AND r.usage_start <= {{end_date}}::date
     AND r.source_uuid = {{source_uuid}}::uuid
-    AND r.monthly_cost_type IS NULL
-    AND (r.cost_category_id IS NULL OR cc.name != 'Platform')
-    AND r.namespace NOT IN ('Worker unallocated', 'Storage unattributed', 'Network unattributed', 'GPU unallocated')
+    -- Every rate's own cost, monthly rates included: monthly_cost_type also holds the rate type of a
+    -- monthly rate (Node, Cluster, PVC, OCP_VM, Tag, ...). Only distributed rows are left out (they
+    -- are overhead, Step 2), with the same list the distribution templates use.
+    AND (r.monthly_cost_type IS NULL OR r.monthly_cost_type NOT IN (
+        'worker_distributed', 'platform_distributed', 'gpu_distributed',
+        'unattributed_storage', 'unattributed_network'
+    ))
+    -- A source namespace (Platform, the unallocated ones) only on days its distribution did not run.
+    AND ds.usage_start IS NULL
 GROUP BY r.usage_start, r.source_uuid, r.cluster_id,
          r.namespace, r.node, r.custom_name, r.metric_type, r.cost_model_rate_type
 HAVING SUM(r.calculated_cost) != 0
 ;
 
 -- Step 2: Depth 5 -- overhead per-rate distribution leaves
+WITH distributed_sources AS (
+    -- The distributions that ran, per day: their source namespaces' cost is overhead that day.
+    SELECT DISTINCT usage_start, monthly_cost_type AS distribution
+    FROM {{schema | sqlsafe}}.rates_to_usage
+    WHERE usage_start >= {{start_date}}::date
+        AND usage_start <= {{end_date}}::date
+        AND source_uuid = {{source_uuid}}::uuid
+        AND monthly_cost_type IN (
+            'worker_distributed', 'platform_distributed', 'gpu_distributed',
+            'unattributed_storage', 'unattributed_network'
+        )
+)
 INSERT INTO {{schema | sqlsafe}}.reporting_ocp_cost_breakdown_p (
     id, usage_start, usage_end, source_uuid, cluster_id, cluster_alias,
     namespace, node, cost_category_id, custom_name, metric_type,
@@ -98,6 +140,10 @@ SELECT
         || '.' || CASE WHEN r.metric_type = 'markup' THEN 'markup'
                        WHEN r.cost_model_rate_type = 'Infrastructure' THEN 'infrastructure'
                        ELSE 'usage_cost' END
+        || '.' || COALESCE(NULLIF(r.namespace, ''), NULLIF(r.node, ''), 'infrastructure')
+        || CASE WHEN r.namespace IS NOT NULL AND r.namespace != ''
+                     AND r.node IS NOT NULL AND r.node != ''
+                 THEN '.' || r.node ELSE '' END
         || '.' || COALESCE(NULLIF(r.custom_name, ''), 'infrastructure'),
     5,
     'overhead.' || r.monthly_cost_type
@@ -109,14 +155,32 @@ SELECT
          WHEN r.cost_model_rate_type = 'Infrastructure' THEN 'infrastructure'
          ELSE 'usage_cost' END
 FROM {{schema | sqlsafe}}.rates_to_usage r
+LEFT JOIN {{schema | sqlsafe}}.reporting_ocp_cost_category cc
+    ON r.cost_category_id = cc.id
+LEFT JOIN distributed_sources ds
+    ON ds.usage_start = r.usage_start
+    AND ds.distribution = CASE
+        WHEN cc.name = 'Platform' THEN 'platform_distributed'
+        WHEN r.namespace = 'Worker unallocated' THEN 'worker_distributed'
+        WHEN r.namespace = 'Storage unattributed' THEN 'unattributed_storage'
+        WHEN r.namespace = 'Network unattributed' THEN 'unattributed_network'
+        WHEN r.namespace = 'GPU unallocated' THEN 'gpu_distributed'
+    END
 WHERE r.usage_start >= {{start_date}}::date
     AND r.usage_start <= {{end_date}}::date
     AND r.source_uuid = {{source_uuid}}::uuid
-    AND r.monthly_cost_type IS NOT NULL
-    AND r.distributed_cost > 0
+    AND r.monthly_cost_type IN (
+        'worker_distributed', 'platform_distributed', 'gpu_distributed',
+        'unattributed_storage', 'unattributed_network'
+    )
+    -- What the namespaces of Step 1 received, net: distribution also writes negative rows on projects,
+    -- and rows on the source namespaces it distributed, whose own cost Step 1 leaves out.
+    -- A source namespace (Platform, the unallocated ones) only on days its distribution did not run.
+    AND ds.usage_start IS NULL
 GROUP BY r.usage_start, r.source_uuid, r.cluster_id,
          r.namespace, r.node, r.custom_name, r.metric_type,
          r.cost_model_rate_type, r.monthly_cost_type
+HAVING SUM(r.distributed_cost) != 0
 ;
 
 -- Step 3: Depth 4 -- aggregate depth 5 overhead leaves by distribution type + breakdown category

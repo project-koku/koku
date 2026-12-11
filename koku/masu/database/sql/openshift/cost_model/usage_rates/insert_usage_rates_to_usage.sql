@@ -6,6 +6,10 @@
 -- RatesToUsage is the single source of truth — daily summary is populated
 -- via aggregation from this table (see aggregate_rates_to_daily_summary.sql).
 --
+-- Metering (COST-7529): each row also stores the rate's metric, the quantity the
+-- rate was applied to (metered_quantity, in the metric's unit) and the rate as
+-- entered (rate_value), so calculated_cost = metered_quantity * rate_value.
+--
 -- Rate values (default_rate), cost_type, and custom_name are read directly
 -- from cost_model_rate via the rate_names CTE, eliminating all per-metric
 -- Jinja parameters.  cte_node_cost computes allocation fractions only;
@@ -201,7 +205,8 @@ INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     node_capacity_cpu_cores, node_capacity_cpu_core_hours,
     node_capacity_memory_gigabytes, node_capacity_memory_gigabyte_hours,
     cluster_capacity_cpu_core_hours, cluster_capacity_memory_gigabyte_hours,
-    resource_id, persistentvolume, storageclass
+    resource_id, persistentvolume, storageclass,
+    metric, metered_quantity, rate_value
 )
 
 -- Component 1: cpu_core_usage_per_hour
@@ -213,7 +218,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.cpu_usage_hours, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'cpu_core_usage_per_hour'
 
 UNION ALL
@@ -227,7 +233,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.cpu_request_hours, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'cpu_core_request_per_hour'
 
 UNION ALL
@@ -241,7 +248,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.cpu_effective_hours, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'cpu_core_effective_usage_per_hour'
 
 UNION ALL
@@ -257,7 +265,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.node_alloc_basis, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'node_core_cost_per_hour'
 
 UNION ALL
@@ -272,7 +281,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.cluster_alloc_basis, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'cluster_core_cost_per_hour'
 
 UNION ALL
@@ -294,7 +304,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, CASE WHEN b.distribution = 'cpu' THEN b.cluster_hourly_cpu_fraction ELSE b.cluster_hourly_mem_fraction END, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'cluster_cost_per_hour'
 
 UNION ALL
@@ -308,7 +319,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.mem_usage_hours, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'memory_gb_usage_per_hour'
 
 UNION ALL
@@ -322,7 +334,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.mem_request_hours, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'memory_gb_request_per_hour'
 
 UNION ALL
@@ -336,7 +349,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.mem_effective_hours, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'memory_gb_effective_usage_per_hour'
 
 UNION ALL
@@ -350,7 +364,8 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.storage_usage_months, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'storage_gb_usage_per_month'
 
 UNION ALL
@@ -364,6 +379,7 @@ SELECT uuid_generate_v4(), {{cost_model_id}}, {{report_period_id}}, {{source_uui
     b.node_capacity_cpu_cores, b.node_capacity_cpu_core_hours,
     b.node_capacity_memory_gigabytes, b.node_capacity_memory_gigabyte_hours,
     b.cluster_capacity_cpu_core_hours, b.cluster_capacity_memory_gigabyte_hours,
-    b.resource_id, b.persistentvolume, b.storageclass
+    b.resource_id, b.persistentvolume, b.storageclass,
+    rn.metric, b.storage_request_months, rn.default_rate
 FROM base b INNER JOIN rate_names rn ON rn.metric = 'storage_gb_request_per_month'
 ;
