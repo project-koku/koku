@@ -46,6 +46,8 @@ class OCPLineItemBase(models.Model):
     # Manifest tracking
     manifestid = models.CharField(max_length=256, null=True)
     reportnumhours = models.IntegerField(null=True)
+    # CSV stem for on-prem same-part replace (size-split siblings differ by counter)
+    source_file = models.CharField(max_length=256, null=True)
 
 
 class OCPPodUsageLineItem(OCPLineItemBase):
@@ -55,6 +57,7 @@ class OCPPodUsageLineItem(OCPLineItemBase):
         db_table = "openshift_pod_usage_line_items"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_pod_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_pod_src_us_sf_idx"),
         ]
 
     # Pod identification
@@ -91,6 +94,7 @@ class OCPPodUsageLineItemDaily(OCPLineItemBase):
         db_table = "openshift_pod_usage_line_items_daily"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_pod_daily_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_pod_d_src_us_sf_idx"),
         ]
 
     # Pod identification
@@ -127,6 +131,7 @@ class OCPStorageUsageLineItem(OCPLineItemBase):
         db_table = "openshift_storage_usage_line_items"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_storage_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_stor_src_us_sf_idx"),
         ]
 
     # Storage identification
@@ -157,6 +162,7 @@ class OCPStorageUsageLineItemDaily(OCPLineItemBase):
         db_table = "openshift_storage_usage_line_items_daily"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_stor_daily_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_stor_d_src_us_sf_idx"),
         ]
 
     # Storage identification
@@ -187,6 +193,7 @@ class OCPNodeLabelsLineItem(OCPLineItemBase):
         db_table = "openshift_node_labels_line_items"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_node_lbl_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_node_src_us_sf_idx"),
         ]
 
     node = models.CharField(max_length=253, null=True)
@@ -200,6 +207,7 @@ class OCPNodeLabelsLineItemDaily(OCPLineItemBase):
         db_table = "openshift_node_labels_line_items_daily"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_node_lbl_dy_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_node_d_src_us_sf_idx"),
         ]
 
     node = models.CharField(max_length=253, null=True)
@@ -213,6 +221,7 @@ class OCPNamespaceLabelsLineItem(OCPLineItemBase):
         db_table = "openshift_namespace_labels_line_items"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_ns_lbl_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_ns_src_us_sf_idx"),
         ]
 
     namespace = models.CharField(max_length=253, null=True)
@@ -226,6 +235,7 @@ class OCPNamespaceLabelsLineItemDaily(OCPLineItemBase):
         db_table = "openshift_namespace_labels_line_items_daily"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_ns_lbl_dy_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_ns_d_src_us_sf_idx"),
         ]
 
     namespace = models.CharField(max_length=253, null=True)
@@ -239,6 +249,7 @@ class OCPVMUsageLineItem(OCPLineItemBase):
         db_table = "openshift_vm_usage_line_items"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_vm_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_vm_src_us_sf_idx"),
         ]
 
     # VM identification
@@ -286,6 +297,7 @@ class OCPVMUsageLineItemDaily(OCPLineItemBase):
         db_table = "openshift_vm_usage_line_items_daily"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_vm_daily_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_vm_d_src_us_sf_idx"),
         ]
 
     # VM identification
@@ -333,6 +345,7 @@ class OCPGPUUsageLineItem(OCPLineItemBase):
         db_table = "openshift_gpu_usage_line_items"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_gpu_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_gpu_src_us_sf_idx"),
         ]
 
     # GPU identification
@@ -363,6 +376,7 @@ class OCPGPUUsageLineItemDaily(OCPLineItemBase):
         db_table = "openshift_gpu_usage_line_items_daily"
         indexes = [
             models.Index(fields=["source", "year", "month"], name="ocp_gpu_daily_src_yr_mo_idx"),
+            models.Index(fields=["source", "usage_start", "source_file"], name="ocp_gpu_d_src_us_sf_idx"),
         ]
 
     # GPU identification
