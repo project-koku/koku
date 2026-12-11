@@ -1,4 +1,4 @@
-aiohttp==3.14.5  # floor: CVE-2026-128132 WebSocket receive queue DoS (fixed in 3.14.4)
+aiohttp==3.14.5
 botocore==1.35.99
 PyYAML==6.0.2
 pytest==8.3.4
