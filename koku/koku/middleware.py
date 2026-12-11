@@ -5,7 +5,9 @@
 """Custom Koku Middleware."""
 import binascii
 import faulthandler
+import hashlib
 import hmac
+import json
 import logging
 import os
 import signal
@@ -67,7 +69,10 @@ def is_no_auth(request):
     # - source_types: sources-compatible endpoint
     no_auth_list = ["/status", "openapi.json", "application_types", "source_types"]
     no_auth = any(no_auth_path in request.path for no_auth_path in no_auth_list)
-    return no_auth or MASU or SOURCES
+    # The direct upload view validates the gateway identity and uses the public
+    # Sources table. The other customer API routes continue through RBAC.
+    upload = settings.ONPREM and settings.ONPREM_DIRECT_UPLOAD and request.path_info == settings.ONPREM_UPLOAD_PATH
+    return no_auth or upload or MASU or SOURCES
 
 
 # Paths that stay open without MASU_ADMIN_TOKEN when the on-prem gate is active.
@@ -412,6 +417,7 @@ class IdentityHeaderMiddleware(MiddlewareMixin):
         email = None
         is_admin = False
         req_id = None
+        reporting_binding = None
         if token_type == "user":
             user = json_rh_auth.get("identity", {}).get("user", {})
             username = user.get("username")
@@ -421,6 +427,14 @@ class IdentityHeaderMiddleware(MiddlewareMixin):
             service_account = json_rh_auth.get("identity", {}).get("service_account", {})
             username = service_account.get("username")
             email = ""
+            if settings.ONPREM and token_type == "serviceaccount":
+                issuer = service_account.get("issuer")
+                subject = service_account.get("subject")
+                if issuer is not None or subject is not None:
+                    client_id = service_account.get("client_id")
+                    if not all(isinstance(value, str) and value for value in (issuer, subject, client_id)):
+                        raise PermissionDenied()
+                    reporting_binding = (issuer, subject, client_id)
 
         if username and email is not None and org_id:
             # Get request ID
@@ -462,7 +476,12 @@ class IdentityHeaderMiddleware(MiddlewareMixin):
                 return HttpResponseFailedDependency({"source": "Database", "exception": err})
 
             user_key = f"{org_id}_{username}"
-            if user_key not in USER_CACHE:
+            if reporting_binding:
+                # A reporting token must not reuse a human's cached User or grants.
+                user = User(username=username, email=email, customer=customer)
+                binding = json.dumps((org_id, *reporting_binding)).encode()
+                access_cache_key = f"onprem-service-account-{hashlib.sha256(binding).hexdigest()}"
+            elif user_key not in USER_CACHE:
                 user = User(username=username, email=email, customer=customer)
                 USER_CACHE[user_key] = user
                 LOG.debug(f"User added to cache: {user_key}")
@@ -475,7 +494,9 @@ class IdentityHeaderMiddleware(MiddlewareMixin):
             user.req_id = req_id
 
             cache = caches[CacheEnum.rbac]
-            user_access = cache.get(f"{user.uuid}_{org_id}")
+            if not reporting_binding:
+                access_cache_key = f"{user.uuid}_{org_id}"
+            user_access = cache.get(access_cache_key)
 
             if not user_access:
                 if settings.DEVELOPMENT and request.user.req_id == "DEVELOPMENT":
@@ -487,7 +508,7 @@ class IdentityHeaderMiddleware(MiddlewareMixin):
                         user_access = self._get_access(user)
                     except RbacConnectionError as err:
                         return HttpResponseFailedDependency({"source": "Rbac", "exception": err})
-                cache.set(f"{user.uuid}_{org_id}", user_access, self.rbac.cache_ttl)
+                cache.set(access_cache_key, user_access, self.rbac.cache_ttl)
             user.access = user_access
 
             user.beta = False

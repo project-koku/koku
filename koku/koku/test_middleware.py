@@ -15,6 +15,7 @@ from unittest.mock import Mock
 from unittest.mock import patch
 
 from cachetools import TTLCache
+from django.conf import settings
 from django.core.cache import caches
 from django.core.exceptions import PermissionDenied
 from django.db import connection
@@ -549,6 +550,88 @@ class IdentityHeaderMiddlewareTest(IamTestCase):
         mock_request.META[RH_IDENTITY_HEADER] = base64.b64encode(json.dumps(identity).encode("utf-8"))
         middleware = IdentityHeaderMiddleware(self.mock_get_response)
         middleware.process_request(mock_request)
+
+    REPORTING_ACCOUNT = {
+        "username": "cost-mgmt-operator",
+        "client_id": "cost-mgmt-operator",
+        "issuer": "https://keycloak.example/realms/kubernetes",
+        "subject": "reporting-subject",
+    }
+
+    def _identity_request(self, token_type, **principal):
+        """Return the test request with the given gateway principal in the identity header."""
+        original = self.request.META[RH_IDENTITY_HEADER]
+        self.addCleanup(self.request.META.__setitem__, RH_IDENTITY_HEADER, original)
+        header = json.loads(base64.b64decode(original))
+        identity = header["identity"]
+        identity["type"] = token_type
+        identity.pop("user", None)
+        identity.pop("service_account", None)
+        if token_type == "User":
+            identity["user"] = {
+                "username": principal["username"],
+                "email": "person@example.com",
+                "is_org_admin": False,
+            }
+        else:
+            identity["service_account"] = principal
+        self.request.META[RH_IDENTITY_HEADER] = base64.b64encode(json.dumps(header).encode())
+        return self.request
+
+    @patch("koku.middleware.IdentityHeaderMiddleware.customer_cache", TTLCache(5, 30))
+    @patch("koku.middleware.USER_CACHE", TTLCache(5, 30))
+    @patch("koku.middleware.IdentityHeaderMiddleware._get_access")
+    def test_onprem_reporting_service_account_never_reuses_human_access(self, get_access):
+        """A bound reporting token gets its own User and RBAC cache entry, even with a human's username."""
+        rbac_cache = {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "reporting-binding"}
+        self.enterContext(override_settings(ONPREM=True, CACHES={**settings.CACHES, CacheEnum.rbac: rbac_cache}))
+        caches[CacheEnum.rbac].clear()
+        human_access = {"cost_model": {"read": ["*"], "write": ["*"]}}
+        reporting_access = {"cost_model": {"read": [], "write": []}}
+        get_access.side_effect = [human_access, reporting_access, {}]
+        middleware = IdentityHeaderMiddleware(self.mock_get_response)
+
+        middleware.process_request(self._identity_request("User", username="cost-mgmt-operator"))
+        human = self.request.user
+        self.assertEqual(human.access, human_access)
+
+        for _ in range(2):
+            middleware.process_request(self._identity_request("ServiceAccount", **self.REPORTING_ACCOUNT))
+            self.assertIsNot(self.request.user, human)
+            self.assertEqual(self.request.user.access, reporting_access)
+        self.assertEqual(get_access.call_count, 2)
+        self.assertEqual(list(MD.USER_CACHE.values()), [human])
+
+        other_client = {**self.REPORTING_ACCOUNT, "client_id": "other-client"}
+        middleware.process_request(self._identity_request("ServiceAccount", **other_client))
+        self.assertEqual(self.request.user.access, {})
+        self.assertEqual(get_access.call_count, 3)
+
+    @override_settings(ONPREM=True)
+    @patch("koku.middleware.IdentityHeaderMiddleware._get_access", side_effect=AssertionError("no RBAC lookup"))
+    def test_onprem_incomplete_reporting_binding_is_rejected(self, _get_access):
+        """Issuer or subject without a complete string binding is refused before any RBAC lookup."""
+        middleware = IdentityHeaderMiddleware(self.mock_get_response)
+        for field, value in (("issuer", ""), ("subject", ""), ("client_id", ""), ("client_id", None), ("issuer", 1)):
+            principal = {**self.REPORTING_ACCOUNT, field: value}
+            if value is None:
+                del principal[field]
+            with self.subTest(field=field, value=value), self.assertRaises(PermissionDenied):
+                middleware.process_request(self._identity_request("ServiceAccount", **principal))
+
+    @patch("koku.middleware.IdentityHeaderMiddleware.customer_cache", TTLCache(5, 30))
+    @patch("koku.middleware.USER_CACHE", TTLCache(5, 30))
+    @patch("koku.middleware.IdentityHeaderMiddleware._get_access", return_value={})
+    def test_service_account_without_onprem_binding_uses_user_cache(self, _get_access):
+        """SaaS service accounts and on-prem tokens without issuer/subject keep the existing user cache."""
+        unbound = {"username": "cost-mgmt-operator", "client_id": "cost-mgmt-operator"}
+        for onprem, principal in ((False, self.REPORTING_ACCOUNT), (True, unbound)):
+            with self.subTest(onprem=onprem), override_settings(ONPREM=onprem):
+                MD.USER_CACHE.clear()
+                IdentityHeaderMiddleware(self.mock_get_response).process_request(
+                    self._identity_request("ServiceAccount", **principal)
+                )
+                self.assertEqual(list(MD.USER_CACHE.values()), [self.request.user])
 
     @patch("api.iam.models.Customer.save")
     def test_create_customer(self, mock_save):

@@ -26,6 +26,7 @@ import requests_mock
 from confluent_kafka import KafkaError
 from django.db import InterfaceError
 from django.db import OperationalError
+from django.test import override_settings
 from kombu.exceptions import OperationalError as KombuOperationalError
 from model_bakery import baker
 from requests.exceptions import ConnectionError as RequestsConnectionError
@@ -1571,6 +1572,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
             )
             self.assertEqual(mock_lookup.call_count, 1)
 
+    @override_settings(ONPREM=False)
     @patch("masu.processor.ocp.staged_payloads.processing.ROSReportShipper")
     def test_extract_payload_ROS_report(self, mock_ros_shipper):
         """Test to verify extracting a ROS payload is successful."""
@@ -1600,6 +1602,35 @@ class KafkaMsgHandlerTest(MasuTestCase):
                         self.assertTrue(call_args[0][0][0], ros_file_name)
                         shutil.rmtree(fake_dir, ignore_errors=True)
 
+    @override_settings(ONPREM=True)
+    @patch("masu.processor.ocp.staged_payloads.processing.ROSReportShipper")
+    def test_extract_payload_skips_ROS_reports_onprem(self, mock_ros_shipper):
+        """Test that on-prem extraction never builds the ROS shipper, so nothing is sent to Kafka or the ROS bucket."""
+        tarball_path = write_tarball_to_tmpdir(self.ros_tarball_file, self)
+        fake_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, fake_dir, ignore_errors=True)
+        with (
+            patch.object(Config, "INSIGHTS_LOCAL_REPORT_DIR", fake_dir),
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.utils.get_source_and_provider_from_cluster_id",
+                return_value=self.ocp_source,
+            ),
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.create_cost_and_usage_report_manifest",
+                return_value=1,
+            ),
+            patch("masu.processor.ocp.staged_payloads.processing.record_report_status", returns=None),
+        ):
+            _, manifest_uuid = processing.extract_payload(
+                tarball_path,
+                "test_request_id",
+                "fake_identity",
+                {"account": "1234", "org_id": "5678"},
+            )
+        mock_ros_shipper.assert_not_called()
+        self.assertIsNotNone(manifest_uuid)
+
+    @override_settings(ONPREM=False)
     @patch("masu.processor.ocp.staged_payloads.processing.ROSReportShipper")
     def test_extract_payload_ROS_report_exception(self, mock_ros_shipper):
         """Test to verify an exception during ROS processing results in a warning log."""
@@ -2170,8 +2201,8 @@ class KafkaMsgHandlerTest(MasuTestCase):
                 download.read_manifest_from_tarball("test_request_id", tarball_path, {})
 
     def test_read_manifest_from_tarball_rejects_oversized_manifest(self):
-        """Test that a manifest.json exceeding _MAX_MANIFEST_BYTES raises KafkaMsgHandlerError."""
-        oversized_content = b"x" * (download._MAX_MANIFEST_BYTES + 1)
+        """Test that a manifest.json exceeding MAX_MANIFEST_BYTES raises KafkaMsgHandlerError."""
+        oversized_content = b"x" * (download.MAX_MANIFEST_BYTES + 1)
         tar_bytes_io = io.BytesIO()
         with tarfile.open(fileobj=tar_bytes_io, mode="w") as tar:
             member_info = tarfile.TarInfo(name="manifest.json")

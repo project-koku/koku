@@ -21,6 +21,7 @@ from tarfile import ReadError
 from tarfile import TarFile
 
 import pandas as pd
+from django.conf import settings
 from django.db import IntegrityError
 from django.db import transaction
 
@@ -368,7 +369,7 @@ def extract_payload(payload_path, request_id, b64_identity, context, local_repor
     )
     org_id = context["org_id"]
     source = utils.get_source_and_provider_from_cluster_id(manifest.cluster_id, org_id=org_id)
-    if not source:
+    if not source and not context.get("onprem_direct_upload"):
         schema_name_for_flag = Customer.objects.filter(org_id=org_id).values_list("schema_name", flat=True).first()
         if schema_name_for_flag and is_feature_flag_enabled_by_schema(
             schema_name_for_flag, CROSS_ORG_CLUSTER_LOOKUP_FLAG
@@ -446,20 +447,21 @@ def extract_payload(payload_path, request_id, b64_identity, context, local_repor
 
     # Copy report payload
     report_metas = []
-    manifest_ros_files = manifest.resource_optimization_files
     manifest_files = manifest.files
-    ros_reports = [
-        (ros_file, utils.resolve_path_within_base(payload_path.parent, ros_file))
-        for ros_file in manifest_ros_files
-        if ros_file in payload_files
-    ]
-    ros_processor = ROSReportShipper(payload, b64_identity, context)
-    try:
-        ros_processor.process_manifest_reports(ros_reports)
-    except Exception as e:
-        # If a ROS report fails to process, this should not prevent Koku processing from continuing.
-        msg = f"ROS reports not processed for payload. Reason: {e}"
-        LOG.warning(log_json(manifest.uuid, msg=msg, context=context))
+    # On-prem has no Resource Optimization service, so ROS reports are not shipped.
+    if not settings.ONPREM:
+        ros_reports = [
+            (ros_file, utils.resolve_path_within_base(payload_path.parent, ros_file))
+            for ros_file in manifest.resource_optimization_files
+            if ros_file in payload_files
+        ]
+        ros_processor = ROSReportShipper(payload, b64_identity, context)
+        try:
+            ros_processor.process_manifest_reports(ros_reports)
+        except Exception as e:
+            # If a ROS report fails to process, this should not prevent Koku processing from continuing.
+            msg = f"ROS reports not processed for payload. Reason: {e}"
+            LOG.warning(log_json(manifest.uuid, msg=msg, context=context))
     extra_meta_needed_to_process_reports = {
         "schema_name": schema_name,
         "provider_uuid": provider.uuid,
