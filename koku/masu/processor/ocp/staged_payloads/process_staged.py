@@ -344,6 +344,8 @@ def process_staged_ingress_payload(request_id):
         nonlocal payload_path, extract_work_dir
         value = row.payload or {}
         context = {"account": row.account, "org_id": row.org_id, "cluster_id": row.cluster_id}
+        if value.get("onprem_direct_upload") is True:
+            context["onprem_direct_upload"] = True
         LOG.info(
             log_json(
                 request_id,
