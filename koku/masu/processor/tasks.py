@@ -44,6 +44,7 @@ from koku.trino_database import TrinoQueryNotFoundError
 from masu.database.report_manifest_db_accessor import ReportManifestDBAccessor
 from masu.exceptions import MasuProcessingError
 from masu.exceptions import MasuProviderError
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.external.downloader.report_downloader_base import ReportDownloaderWarning
 from masu.external.report_downloader import ReportDownloaderError
 from masu.processor import is_celery_task_delay_disabled
@@ -441,10 +442,104 @@ def record_report_status(manifest_id, file_name, tracing_id, context={}):
 
 
 @celery_app.task(
+    name="masu.processor.tasks.retry_report_manifest_discovery",
+    queue=DEFAULT,
+    bind=True,
+    autoretry_for=(ReportDownloaderRetryableError,),
+    max_retries=settings.MAX_UPDATE_RETRIES,
+    retry_backoff=True,
+    retry_backoff_max=600,
+    retry_jitter=True,
+)
+def retry_report_manifest_discovery(
+    self,
+    provider_uuid,
+    report_month,
+    queue_name=None,
+    ingress_reports=None,
+    ingress_report_uuid=None,
+    summarize_reports=True,
+):
+    """Retry transient provider/month manifest discovery without rescanning other providers."""
+    provider = Provider.objects.filter(uuid=provider_uuid).first()
+    if not provider:
+        LOG.warning(
+            log_json(
+                provider_uuid,
+                msg="Skipping Azure Cost Management manifest retry because the provider no longer exists",
+                provider_uuid=provider_uuid,
+                report_month=report_month,
+            )
+        )
+        return
+
+    account = dict(provider.account)
+    account["report_month"] = parser.parse(report_month).date()
+
+    # Import at call time: orchestrator imports tasks from this module.
+    from masu.processor.orchestrator import Orchestrator
+
+    orchestrator = Orchestrator(
+        provider_uuid=provider_uuid,
+        provider_type=provider.type,
+        queue_name=queue_name,
+        ingress_reports=ingress_reports,
+        ingress_report_uuid=ingress_report_uuid,
+        summarize_reports=summarize_reports,
+    )
+    context = {
+        "provider_uuid": provider_uuid,
+        "provider_type": provider.type,
+        "schema": account.get("schema_name"),
+        "report_month": report_month,
+    }
+
+    try:
+        orchestrator.start_manifest_processing(**account)
+    except ReportDownloaderRetryableError as err:
+        retries_exhausted = self.request.retries >= settings.MAX_UPDATE_RETRIES
+        if retries_exhausted:
+            LOG.error(
+                log_json(
+                    provider_uuid,
+                    msg="Azure Cost Management manifest discovery retry limit reached",
+                    context=context,
+                    attempt=self.request.retries + 2,
+                    retry=self.request.retries,
+                    max_retries=settings.MAX_UPDATE_RETRIES,
+                ),
+                exc_info=err,
+            )
+            return None
+        else:
+            LOG.warning(
+                log_json(
+                    provider_uuid,
+                    msg="Retrying Azure Cost Management manifest discovery",
+                    context=context,
+                    attempt=self.request.retries + 2,
+                    retry=self.request.retries + 1,
+                    max_retries=settings.MAX_UPDATE_RETRIES,
+                ),
+                exc_info=err,
+            )
+        raise
+
+    LOG.info(
+        log_json(
+            provider_uuid,
+            msg="Azure Cost Management manifest discovery retry succeeded",
+            context=context,
+            attempt=self.request.retries + 2,
+        )
+    )
+
+
+@celery_app.task(
     name="masu.processor.tasks.get_report_files",
     queue=DownloadQueue.DEFAULT,
     bind=True,
-    autoretry_for=(TrinoQueryNotFoundError,),
+    autoretry_for=(TrinoQueryNotFoundError, ReportDownloaderRetryableError),
     max_retries=settings.MAX_UPDATE_RETRIES,
     retry_backoff=True,
     retry_backoff_max=600,
@@ -517,6 +612,8 @@ def get_report_files(  # noqa: C901
                 report_context,
                 ingress_reports,
             )
+        except ReportDownloaderRetryableError:
+            raise
         except (MasuProcessingError, MasuProviderError, ReportDownloaderError) as err:
             worker_stats.REPORT_FILE_DOWNLOAD_ERROR_COUNTER.labels(provider_type=provider_type).inc()
             WorkerCache().remove_task_from_cache(cache_key)
@@ -597,6 +694,38 @@ def get_report_files(  # noqa: C901
     except ReportDownloaderWarning as err:
         LOG.warning(log_json(tracing_id, msg=f"Report downloader Warning: {err}", context=context), exc_info=err)
         WorkerCache().remove_task_from_cache(cache_key)
+    except ReportDownloaderRetryableError as err:
+        WorkerCache().remove_task_from_cache(cache_key)
+        retries_exhausted = self.request.retries >= settings.MAX_UPDATE_RETRIES
+        if retries_exhausted:
+            LOG.error(
+                log_json(
+                    tracing_id,
+                    msg="Azure Cost Management authorization retry limit reached",
+                    context=context,
+                    attempt=self.request.retries + 1,
+                    retry=self.request.retries,
+                    max_retries=settings.MAX_UPDATE_RETRIES,
+                    manifest_id=report_context["manifest_id"],
+                ),
+                exc_info=err,
+            )
+            worker_stats.REPORT_FILE_DOWNLOAD_ERROR_COUNTER.labels(provider_type=provider_type).inc()
+            ReportManifestDBAccessor().update_manifest_state(
+                ManifestStep.DOWNLOAD, ManifestState.FAILED, report_context["manifest_id"]
+            )
+            return None
+        LOG.warning(
+            log_json(
+                tracing_id,
+                msg="Retrying Azure Cost Management authorization failure",
+                context=context,
+                retry=self.request.retries + 1,
+                max_retries=settings.MAX_UPDATE_RETRIES,
+            ),
+            exc_info=err,
+        )
+        raise
     except Exception as err:
         worker_stats.PROCESS_REPORT_ERROR_COUNTER.labels(provider_type=provider_type).inc()
         LOG.error(log_json(tracing_id, msg=f"Unknown downloader exception: {err}", context=context), exc_info=err)

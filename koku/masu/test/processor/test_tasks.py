@@ -40,6 +40,7 @@ from masu.database.aws_report_db_accessor import AWSReportDBAccessor
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.exceptions import MasuProcessingError
 from masu.exceptions import MasuProviderError
+from masu.external.downloader.report_downloader_base import ReportDownloaderRetryableError
 from masu.external.downloader.report_downloader_base import ReportDownloaderWarning
 from masu.external.report_downloader import ReportDownloaderError
 from masu.processor._tasks.download import _get_report_files
@@ -60,6 +61,7 @@ from masu.processor.tasks import record_report_status
 from masu.processor.tasks import remove_expired_data
 from masu.processor.tasks import remove_expired_trino_partitions
 from masu.processor.tasks import remove_stale_tenants
+from masu.processor.tasks import retry_report_manifest_discovery
 from masu.processor.tasks import summarize_reports
 from masu.processor.tasks import trigger_ocp_on_cloud_summary
 from masu.processor.tasks import update_all_summary_tables
@@ -75,6 +77,8 @@ from reporting.ingress.models import IngressReports
 from reporting.models import OCPUsageLineItemDailySummary
 from reporting_common.models import CostUsageReportManifest
 from reporting_common.models import CostUsageReportStatus
+from reporting_common.states import ManifestState
+from reporting_common.states import ManifestStep
 
 
 class FakeDownloader(Mock):
@@ -482,6 +486,140 @@ class TestProcessorTasks(MasuTestCase):
                     mock_get_files.assert_called()
                     mock_cache_remove.assert_called()
                     mock_process_files.assert_not_called()
+
+    def test_get_report_files_retryable_download_error(self):
+        """Test that a transient download error propagates for Celery retry."""
+        report_args = self.get_report_args.copy()
+        report_args["report_context"] = {"manifest_id": 42}
+        retryable_error = ReportDownloaderRetryableError("transient Azure authorization failure")
+
+        with (
+            patch("masu.processor.tasks._get_report_files", side_effect=retryable_error),
+            patch("masu.processor.tasks.WorkerCache") as mock_worker_cache,
+            patch("masu.processor.worker_cache.CELERY_INSPECT"),
+            patch("masu.processor.tasks.ReportManifestDBAccessor") as mock_manifest_accessor,
+        ):
+            get_report_files.push_request(id="retry-test", retries=0, called_directly=True)
+            try:
+                with self.assertRaises(ReportDownloaderRetryableError):
+                    get_report_files.run(**report_args)
+            finally:
+                get_report_files.pop_request()
+
+        mock_worker_cache.return_value.remove_task_from_cache.assert_called_once()
+        mock_manifest_accessor.return_value.update_manifest_state.assert_not_called()
+
+    def test_get_report_files_retryable_download_error_exhausted(self):
+        """Test exhausted retries mark the download failed without failing the chord."""
+        report_args = self.get_report_args.copy()
+        report_args["report_context"] = {"manifest_id": 42}
+        retryable_error = ReportDownloaderRetryableError("transient Azure authorization failure")
+
+        with (
+            patch("masu.processor.tasks._get_report_files", side_effect=retryable_error),
+            patch("masu.processor.tasks.WorkerCache") as mock_worker_cache,
+            patch("masu.processor.worker_cache.CELERY_INSPECT"),
+            patch("masu.processor.tasks.ReportManifestDBAccessor") as mock_manifest_accessor,
+            patch("masu.processor.tasks.worker_stats.REPORT_FILE_DOWNLOAD_ERROR_COUNTER.labels") as mock_counter,
+        ):
+            get_report_files.push_request(
+                id="retry-exhausted-test", retries=settings.MAX_UPDATE_RETRIES, called_directly=True
+            )
+            try:
+                result = get_report_files.run(**report_args)
+            finally:
+                get_report_files.pop_request()
+
+        self.assertIsNone(result)
+        mock_worker_cache.return_value.remove_task_from_cache.assert_called_once()
+        mock_manifest_accessor.return_value.update_manifest_state.assert_called_once_with(
+            ManifestStep.DOWNLOAD, ManifestState.FAILED, 42
+        )
+        mock_counter.assert_called_once_with(provider_type=Provider.PROVIDER_AWS_LOCAL)
+
+    def test_retry_report_manifest_discovery_reloads_provider_and_month(self):
+        """Test the retry task rebuilds the provider account and retries one month."""
+        provider = Provider.objects.get(uuid=self.azure_provider_uuid)
+        report_month = date(2026, 12, 1)
+        ingress_reports = ["ingress-report"]
+
+        with patch("masu.processor.orchestrator.Orchestrator") as mock_orchestrator:
+            retry_report_manifest_discovery.push_request(
+                id="manifest-discovery-retry-test", retries=0, called_directly=True
+            )
+            try:
+                result = retry_report_manifest_discovery.run(
+                    str(provider.uuid),
+                    report_month.isoformat(),
+                    queue_name="priority",
+                    ingress_reports=ingress_reports,
+                    ingress_report_uuid="ingress-report-uuid",
+                    summarize_reports=False,
+                )
+            finally:
+                retry_report_manifest_discovery.pop_request()
+
+        self.assertIsNone(result)
+        mock_orchestrator.assert_called_once_with(
+            provider_uuid=str(provider.uuid),
+            provider_type=provider.type,
+            queue_name="priority",
+            ingress_reports=ingress_reports,
+            ingress_report_uuid="ingress-report-uuid",
+            summarize_reports=False,
+        )
+        expected_account = provider.account
+        expected_account["report_month"] = report_month
+        mock_orchestrator.return_value.start_manifest_processing.assert_called_once_with(**expected_account)
+        self.assertIn(ReportDownloaderRetryableError, retry_report_manifest_discovery.autoretry_for)
+        self.assertEqual(retry_report_manifest_discovery.max_retries, settings.MAX_UPDATE_RETRIES)
+        self.assertTrue(retry_report_manifest_discovery.retry_backoff)
+        self.assertEqual(retry_report_manifest_discovery.retry_backoff_max, 600)
+        self.assertTrue(retry_report_manifest_discovery.retry_jitter)
+
+    def test_retry_report_manifest_discovery_logs_and_raises_retryable_error(self):
+        """Test a transient manifest discovery error is logged and propagated for backoff."""
+        provider = Provider.objects.get(uuid=self.azure_provider_uuid)
+        retryable_error = ReportDownloaderRetryableError("transient authorization failure")
+
+        with (
+            patch("masu.processor.orchestrator.Orchestrator") as mock_orchestrator,
+            self.assertLogs("masu.processor.tasks", level="WARNING") as captured_logs,
+        ):
+            mock_orchestrator.return_value.start_manifest_processing.side_effect = retryable_error
+            retry_report_manifest_discovery.push_request(
+                id="manifest-discovery-retry-error-test", retries=0, called_directly=True
+            )
+            try:
+                with self.assertRaises(ReportDownloaderRetryableError):
+                    retry_report_manifest_discovery.run(str(provider.uuid), "2026-12-01")
+            finally:
+                retry_report_manifest_discovery.pop_request()
+
+        self.assertIn("Retrying Azure Cost Management manifest discovery", captured_logs.output[0])
+
+    def test_retry_report_manifest_discovery_logs_when_retries_exhausted(self):
+        """Test exhausted manifest discovery retries are logged and stop cleanly."""
+        provider = Provider.objects.get(uuid=self.azure_provider_uuid)
+        retryable_error = ReportDownloaderRetryableError("transient authorization failure")
+
+        with (
+            patch("masu.processor.orchestrator.Orchestrator") as mock_orchestrator,
+            self.assertLogs("masu.processor.tasks", level="ERROR") as captured_logs,
+        ):
+            mock_orchestrator.return_value.start_manifest_processing.side_effect = retryable_error
+            retry_report_manifest_discovery.push_request(
+                id="manifest-discovery-retry-exhausted-test",
+                retries=settings.MAX_UPDATE_RETRIES,
+                called_directly=True,
+            )
+            try:
+                result = retry_report_manifest_discovery.run(str(provider.uuid), "2026-12-01")
+            finally:
+                retry_report_manifest_discovery.pop_request()
+
+        self.assertIsNone(result)
+        self.assertIn("Azure Cost Management manifest discovery retry limit reached", captured_logs.output[0])
 
     @patch("masu.processor.tasks.WorkerCache.remove_task_from_cache")
     @patch("masu.processor.worker_cache.CELERY_INSPECT")

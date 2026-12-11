@@ -18,7 +18,18 @@ if API_PATH_PREFIX != "":
     if not API_PATH_PREFIX.endswith("/"):
         API_PATH_PREFIX = API_PATH_PREFIX + "/"
 
+
+def get_onprem_upload_urlpatterns():
+    if not (settings.ONPREM and settings.ONPREM_DIRECT_UPLOAD):
+        return []
+
+    from api.onprem_upload import onprem_upload
+
+    return [path(settings.ONPREM_UPLOAD_PATH.lstrip("/"), onprem_upload, name="onprem-upload")]
+
+
 urlpatterns = [
     path(f"{API_PATH_PREFIX}v1/", include("api.urls")),
     path(f"{API_PATH_PREFIX}v1/", include("cost_models.urls")),
+    *get_onprem_upload_urlpatterns(),
 ]

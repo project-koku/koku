@@ -29,7 +29,7 @@ from masu.util.aws.common import UploadError
 LOG = logging.getLogger(__name__)
 
 
-def _enqueue_register_ingress(request_id, context):
+def enqueue_register_ingress(request_id, context):
     """Enqueue marker registration. A broker failure must not rewind the Kafka consumer."""
     _enqueue_task(
         request_id,
@@ -63,20 +63,24 @@ def _manifest_for_staging(request_id, payload_path, context):
         return None
 
 
-def _store_s3_inbox_objects(request_id, value, payload_path, manifest, context):
-    """Upload the tar, the receipt, and the pending marker. Returns the tar key."""
-    org_id = value.get("org_id")
+def store_ingress_payload(request_id, value, payload_file, manifest, context):
+    """Commit the staged upload by writing the pending marker last."""
     cluster_id = manifest.cluster_id
-    tar_key = _inbox_tar_key(org_id, cluster_id, request_id)
+    tar_key = _inbox_tar_key(value.get("org_id"), cluster_id, request_id)
     document = _marker_document(request_id, value, tar_key, cluster_id, manifest.uuid)
+    _put_bytes(request_id, tar_key, payload_file, context)
+    _put_json(request_id, _receipt_key(request_id), document, context)
+    _put_json(request_id, _pending_marker_key(request_id), document, context)
+    return tar_key
+
+
+def _store_s3_inbox_objects(request_id, value, payload_path, manifest, context):
+    """Translate storage failures for the Kafka listener."""
     try:
         with open(payload_path, "rb") as payload_file:
-            _put_bytes(request_id, tar_key, payload_file, context)
-        _put_json(request_id, _receipt_key(request_id), document, context)
-        _put_json(request_id, _pending_marker_key(request_id), document, context)
+            return store_ingress_payload(request_id, value, payload_file, manifest, context)
     except (UploadError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as error:
         _rewind_for_staging_error(request_id, context, error, "Unable to store staged ingress payload.")
-    return tar_key
 
 
 def stage_ingress_s3_inbox(request_id, value, context):
@@ -96,7 +100,7 @@ def stage_ingress_s3_inbox(request_id, value, context):
         if _s3_key_exists(request_id, receipt_key, context):
             LOG.info(log_json(request_id, msg="ingress payload already stored", context=context, s3_key=receipt_key))
             _copy_s3_key(request_id, receipt_key, _pending_marker_key(request_id), context)
-            _enqueue_register_ingress(request_id, context)
+            enqueue_register_ingress(request_id, context)
             return SUCCESS_CONFIRM_STATUS
 
         try:
@@ -114,7 +118,7 @@ def stage_ingress_s3_inbox(request_id, value, context):
 
         s3_key = _store_s3_inbox_objects(request_id, value, payload_path, manifest, context)
         LOG.info(log_json(request_id, msg="ingress payload stored for registration", context=context, s3_key=s3_key))
-        _enqueue_register_ingress(request_id, context)
+        enqueue_register_ingress(request_id, context)
         return SUCCESS_CONFIRM_STATUS
     finally:
         if payload_path is not None:
