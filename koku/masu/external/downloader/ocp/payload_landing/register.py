@@ -102,6 +102,16 @@ def _save_staging_row(request_id, value, s3_key, cluster_id, assembly_id, now):
         _reset_listener_db_connection()
         raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
     if created or row.s3_key:
+        LOG.info(
+            log_json(
+                request_id,
+                msg="ingress staging row registered" if created else "ingress staging row already registered",
+                s3_key=s3_key,
+                org_id=row.org_id,
+                cluster_id=row.cluster_id,
+                jira="COST-8282",
+            )
+        )
         return row
     for field, field_value in defaults.items():
         setattr(row, field, field_value)
