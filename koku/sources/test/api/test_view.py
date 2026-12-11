@@ -733,60 +733,34 @@ class DestroySourceMixinTests(IamTestCase):
         )
         self.source.save()
 
-    @patch("sources.api.view.publish_application_destroy_event")
+    @patch("kafka_utils.utils.get_producer")
     @patch("sources.api.view.invalidate_sources_cache")
     @override_settings(ONPREM=True)
-    def test_destroy_publishes_kafka_event_when_onprem(self, mock_invalidate, mock_publish):
-        """Test that destroy publishes Kafka event when ONPREM is True."""
+    def test_destroy_onprem_does_not_publish_to_kafka(self, mock_invalidate, mock_get_producer):
+        """Test that an on-prem source delete removes the source without producing a Kafka message."""
         mock_request = Mock()
         mock_request.user.customer.schema_name = "test_schema"
         mock_request.user.customer.account_id = self.test_account
         mock_request.user.customer.org_id = self.test_org_id
         mock_request.user.identity_header = {"encoded": "test-header"}
 
-        class TestDestroyView(DestroySourceMixin):
-            def get_object(self):
-                return self.source
-
-        view = TestDestroyView()
-        view.source = self.source
+        view = DestroySourceMixin()
 
         with (
-            patch.object(view, "get_object", return_value=self.source),
+            patch.object(view, "get_object", return_value=self.source, create=True),
             patch("sources.api.view.ProviderBuilder") as mock_builder,
-            patch("rest_framework.mixins.DestroyModelMixin.destroy", return_value=Response(status=204)),
+            patch(
+                "rest_framework.mixins.DestroyModelMixin.destroy", return_value=Response(status=204)
+            ) as mock_destroy,
         ):
             mock_builder.return_value.destroy_provider.return_value = None
-            DestroySourceMixin.destroy(view, request=mock_request)
+            response = DestroySourceMixin.destroy(view, request=mock_request)
 
-            mock_publish.assert_called_once_with(self.source)
-
-    @patch("sources.api.view.publish_application_destroy_event")
-    @patch("sources.api.view.invalidate_sources_cache")
-    @override_settings(ONPREM=False)
-    def test_destroy_skips_kafka_event_when_not_onprem(self, mock_invalidate, mock_publish):
-        """Test that destroy does NOT publish Kafka event when ONPREM is False."""
-        mock_request = Mock()
-        mock_request.user.customer.schema_name = "test_schema"
-        mock_request.user.customer.account_id = self.test_account
-        mock_request.user.customer.org_id = self.test_org_id
-        mock_request.user.identity_header = {"encoded": "test-header"}
-
-        class TestDestroyView(DestroySourceMixin):
-            def get_object(self):
-                return None
-
-        view = TestDestroyView()
-
-        with (
-            patch.object(view, "get_object", return_value=self.source),
-            patch("sources.api.view.ProviderBuilder") as mock_builder,
-            patch("rest_framework.mixins.DestroyModelMixin.destroy", return_value=Response(status=204)),
-        ):
-            mock_builder.return_value.destroy_provider.return_value = None
-            DestroySourceMixin.destroy(view, request=mock_request)
-
-            mock_publish.assert_not_called()
+        self.assertEqual(response.status_code, 204)
+        mock_builder.return_value.destroy_provider.assert_called_once_with(self.source.koku_uuid)
+        mock_destroy.assert_called_once()
+        mock_invalidate.assert_called_once_with("test_schema", reason="source-api")
+        mock_get_producer.assert_not_called()
 
 
 @unittest.skipUnless(settings.ONPREM, "ONPREM-only: RBAC enforcement is only enabled for on-prem")
