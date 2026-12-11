@@ -407,9 +407,7 @@ def handle_message(kmsg):
     derived_schema = schema_name_for_org(org_id)
     if is_feature_flag_enabled_by_schema(derived_schema, INGRESS_STAGING_LISTENER_FLAG, dev_fallback=True):
         context["schema"] = derived_schema
-        LOG.info(
-            log_json(request_id, msg="ingress staging listener flag enabled", context=context, jira="COST-8282")
-        )
+        LOG.info(log_json(request_id, msg="ingress staging listener flag enabled", context=context, jira="COST-8282"))
         return stage_ingress_s3_inbox(request_id, value, context), None, None
 
     schema_name = Customer.objects.filter(org_id=org_id).values_list("schema_name", flat=True).first()
