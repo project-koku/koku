@@ -1,3 +1,5 @@
+-- Metering (COST-7529): metric, metered_quantity and rate_value, with
+-- calculated_cost = metered_quantity * rate_value.
 -- Phase 3: RTU INSERT — VM hourly costs, tag-based
 INSERT INTO postgres.{{schema | sqlsafe}}.rates_to_usage (
     uuid,
@@ -20,7 +22,10 @@ INSERT INTO postgres.{{schema | sqlsafe}}.rates_to_usage (
     monthly_cost_type,
     calculated_cost,
     cost_category_id,
-    rate_id
+    rate_id,
+    metric,
+    metered_quantity,
+    rate_value
 )
 SELECT uuid(),
     CAST({{cost_model_id}} AS uuid) AS cost_model_id,
@@ -54,7 +59,22 @@ SELECT uuid(),
     max(vmhrs.vm_interval_hours) * CAST({{default_rate}} as DECIMAL(33, 15)) AS calculated_cost,
     {%- endif %}
     cost_category_id,
-    CAST({{rate_uuid}} AS uuid) AS rate_id
+    CAST({{rate_uuid}} AS uuid) AS rate_id,
+    {{metric}} AS metric,
+    CAST(max(vmhrs.vm_interval_hours) AS DECIMAL(33, 15)) AS metered_quantity,
+    {%- if value_rates is defined and value_rates %}
+    CASE
+        {%- for value, rate in value_rates.items() %}
+        WHEN json_extract_scalar(lids.pod_labels, '$.{{ tag_key|sqlsafe }}') = {{value}}
+        THEN CAST({{rate}} AS DECIMAL(33, 15))
+        {%- endfor %}
+        {%- if default_rate is defined %}
+        ELSE CAST({{default_rate}} AS DECIMAL(33, 15))
+        {%- endif %}
+    END AS rate_value
+    {%- else %}
+    CAST({{default_rate}} AS DECIMAL(33, 15)) AS rate_value
+    {%- endif %}
 FROM postgres.{{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS lids
 JOIN (
     {%- if use_fractional_hours %}

@@ -29,7 +29,10 @@ from masu.util.ocp.common import get_amortized_monthly_cost_model_rate
 from reporting.provider.ocp.models import OCPUsageLineItemDailySummary
 from reporting.provider.ocp.models import OCPUsageReportPeriod
 from reporting.provider.ocp.models import RatesToUsage
+from reporting.provider.ocp.self_hosted_models import OCPNamespaceLabelsLineItemDaily
+from reporting.provider.ocp.self_hosted_models import OCPUsageLineItemDailySummaryStaging
 from reporting.provider.ocp.self_hosted_models import OCPVMUsageLineItem
+from reporting.provider.ocp.self_hosted_models import OCPVMUsageLineItemDaily
 
 DAY = date(2026, 6, 1)
 
@@ -314,7 +317,7 @@ class VirtualMachineRatesToUsageMeteringTest(_MeteringFixture):
                     vm_cpu_request_cores=self.CORES,
                 )
 
-    def _run(self, template, context):
+    def _run(self, template, context, single=True):
         params = BaseCostModelParams(
             schema_name=self.schema,
             start_date=DAY,
@@ -336,7 +339,8 @@ class VirtualMachineRatesToUsageMeteringTest(_MeteringFixture):
             OCPReportDBAccessor(self.schema)._prepare_and_execute_raw_sql_query(
                 "rates_to_usage", sql, params, operation="INSERT"
             )
-            return RatesToUsage.objects.get(report_period_id=self.report_period.id, metric=context["metric"])
+            if single:
+                return RatesToUsage.objects.get(report_period_id=self.report_period.id, metric=context["metric"])
 
     def assertMetered(self, row, metric, rate, quantity):
         self.assertEqual(row.metric, metric)
@@ -368,6 +372,82 @@ class VirtualMachineRatesToUsageMeteringTest(_MeteringFixture):
             },
         )
         self.assertMetered(row, "vm_core_cost_per_month", monthly_rate, Decimal("4") / Decimal("30"))
+
+    def _tag(self, rate, default_rate=None):
+        context = {"tag_key": "vm_kubevirt_io_name", "value_rates": {self.VM: rate}}
+        if default_rate is not None:
+            context["default_rate"] = default_rate
+        return context
+
+    def test_vm_tag_hourly_rows_meter_vm_hours(self):
+        row = self._run(
+            "hourly_cost_vm_tag_based_rtu.sql",
+            {"metric": "vm_cost_per_hour", "use_fractional_hours": True, **self._tag(Decimal("0.5"), Decimal("0.1"))},
+        )
+        self.assertMetered(row, "vm_cost_per_hour", Decimal("0.5"), Decimal("2"))
+
+    def test_vm_core_tag_hourly_rows_meter_core_hours(self):
+        row = self._run(
+            "hourly_vm_core_tag_based_rtu.sql", {"metric": "vm_core_cost_per_hour", **self._tag(Decimal("0.07"))}
+        )
+        self.assertMetered(row, "vm_core_cost_per_hour", Decimal("0.07"), Decimal("8"))
+
+    def test_vm_core_tag_monthly_rows_meter_core_months(self):
+        # This template reads the daily VM table.
+        with schema_context(self.schema):
+            OCPVMUsageLineItemDaily.objects.create(
+                source=str(self.ocp_provider_uuid),
+                year="2026",
+                month="06",
+                usage_start=DAY,
+                vm_name=self.VM,
+                vm_cpu_request_cores=self.CORES,
+            )
+        row = self._run(
+            "monthly_vm_core_tag_based_rtu.sql",
+            {"metric": "vm_core_cost_per_month", "amortized_denominator": 30, **self._tag(Decimal("30"))},
+        )
+        self.assertMetered(row, "vm_core_cost_per_month", Decimal("30"), Decimal("4") / Decimal("30"))
+
+    def test_project_tag_rows_meter_project_months(self):
+        """A project rate is split across the namespace's nodes: each row meters 1 / nodes / days."""
+        with schema_context(self.schema):
+            OCPNamespaceLabelsLineItemDaily.objects.create(
+                source=str(self.ocp_provider_uuid),
+                year="2026",
+                month="06",
+                usage_start=DAY,
+                namespace="metering-ns",
+                namespace_labels='{"team": "a"}',
+            )
+            for node in ("metering-node-a", "metering-node-b"):
+                OCPUsageLineItemDailySummaryStaging.objects.create(
+                    source=str(self.ocp_provider_uuid),
+                    year="2026",
+                    month="6",
+                    usage_start=DAY,
+                    namespace="metering-ns",
+                    node=node,
+                    cluster_id="metering-cluster",
+                )
+        row_metric = "project_per_month"
+        self._run(
+            "monthly_project_tag_based_rtu.sql",
+            {
+                "metric": row_metric,
+                "amortized_denominator": 30,
+                "cluster_id": "metering-cluster",
+                "cluster_alias": "metering-cluster",
+                "tag_key": "team",
+                "value_rates": {"a": Decimal("60")},
+            },
+            single=False,
+        )
+        with schema_context(self.schema):
+            rows = list(RatesToUsage.objects.filter(report_period_id=self.report_period.id, metric=row_metric))
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertMetered(row, row_metric, Decimal("60"), Decimal(1) / 2 / 30)
 
 
 class TagRatesToUsageMeteringTest(_MeteringFixture):

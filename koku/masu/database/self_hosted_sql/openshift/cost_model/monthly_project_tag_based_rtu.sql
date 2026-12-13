@@ -1,3 +1,5 @@
+-- Metering (COST-7529): metric, metered_quantity and rate_value, with
+-- calculated_cost = metered_quantity * rate_value.
 -- Phase 3: RTU INSERT
 INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     uuid,
@@ -22,7 +24,10 @@ INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     monthly_cost_type,
     calculated_cost,
     cost_category_id,
-    rate_id
+    rate_id,
+    metric,
+    metered_quantity,
+    rate_value
 )
 WITH filtered_data as (
     select
@@ -39,6 +44,19 @@ WITH filtered_data as (
         END AS amortized_cost,
         {%- else %}
         CAST({{default_rate}} AS DECIMAL(33, 15)) / {{amortized_denominator}} AS amortized_cost,
+        {%- endif %}
+        {%- if value_rates is defined and value_rates %}
+        CASE
+            {%- for value, rate in value_rates.items() %}
+            WHEN nsp.namespace_labels::jsonb->>'{{ tag_key|sqlsafe }}' = {{value}}
+            THEN CAST({{rate}} AS DECIMAL(33, 15))
+            {%- endfor %}
+            {%- if default_rate is defined %}
+            ELSE CAST({{default_rate}} AS DECIMAL(33, 15))
+            {%- endif %}
+        END AS rate_value,
+        {%- else %}
+        CAST({{default_rate}} AS DECIMAL(33, 15)) AS rate_value,
         {%- endif %}
         nsp.namespace_labels::jsonb AS filtered_namespace_labels,
         ouds.cluster_id,
@@ -72,6 +90,7 @@ WITH filtered_data as (
     GROUP by
     2,
     3,
+    4,
     nsp.namespace,
     ouds.cluster_id,
     ouds.cluster_alias,
@@ -113,7 +132,14 @@ SELECT
         ELSE fd.amortized_cost / nc.node_count
     END AS calculated_cost,
     NULL AS cost_category_id,
-    {{rate_uuid}} AS rate_id
+    {{rate_uuid}} AS rate_id,
+    {{metric}} AS metric,
+    CASE
+        WHEN nc.node_count < 1
+        THEN 1
+        ELSE 1 / nc.node_count
+    END / CAST({{amortized_denominator}} AS DECIMAL(33, 15)) AS metered_quantity,
+    fd.rate_value
 FROM filtered_data as fd
 JOIN node_count as nc
     ON fd.namespace = nc.namespace
