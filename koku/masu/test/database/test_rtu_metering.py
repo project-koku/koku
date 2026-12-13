@@ -10,9 +10,11 @@ rate as entered in the price list (per month for monthly rates).
 """
 import pkgutil
 import uuid
+from collections import Counter
 from datetime import date
 from datetime import datetime
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.conf import settings
 from django_tenants.utils import schema_context
@@ -25,6 +27,7 @@ from cost_models.sql_parameters import BaseCostModelParams
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.processor.ocp.ocp_cost_model_cost_updater import OCPCostModelCostUpdater
 from masu.test import MasuTestCase
+from masu.util.common import SummaryRangeConfig
 from masu.util.ocp.common import get_amortized_monthly_cost_model_rate
 from reporting.provider.ocp.models import OCPUsageLineItemDailySummary
 from reporting.provider.ocp.models import OCPUsageReportPeriod
@@ -688,3 +691,86 @@ class TagRatesToUsageMeteringTest(_MeteringFixture):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].rate_value, Decimal("90"))
         self.assertAlmostEqual(rows[0].metered_quantity, Decimal(1) / 30, places=12)
+
+
+USAGE_METRICS_IN_FIXTURE_COST_MODEL = (
+    "cpu_core_usage_per_hour",
+    "cpu_core_request_per_hour",
+    "cpu_core_effective_usage_per_hour",
+    "memory_gb_usage_per_hour",
+    "memory_gb_request_per_hour",
+    "memory_gb_effective_usage_per_hour",
+    "storage_gb_usage_per_month",
+    "storage_gb_request_per_month",
+)
+
+
+class WholeRunMeteringTest(MasuTestCase):
+    """Run the cost model updater with RTU on for the test provider: every rate row is metered.
+
+    Distribution and markup rows are not rates and stay unmetered; distribution is not run here and
+    markup rows are excluded. With ONPREM=False the VM, GPU and project templates run on Trino, which
+    the unit test stack does not have, so they are only covered with ONPREM=True.
+    """
+
+    def test_every_rate_row_is_metered(self):
+        updater = OCPCostModelCostUpdater(schema=self.schema, provider=self.ocp_provider)
+        self.assertIsNotNone(updater._cost_model_id, "the test provider has a cost model")
+        start = self.dh.this_month_start
+        summary_range = SummaryRangeConfig(
+            schema=self.schema,
+            provider_uuid=self.ocp_provider_uuid,
+            start_date=start,
+            end_date=self.dh.this_month_end,
+            cost_model_update=True,
+        )
+        patches = [
+            patch(
+                "masu.processor.ocp.ocp_cost_model_cost_updater.is_feature_flag_enabled_by_schema",
+                return_value=True,
+            ),
+            patch.object(updater, "distribute_costs_and_update_ui_summary"),
+        ]
+        if not settings.ONPREM:
+            patches += [
+                patch.object(updater, "_update_vm_usage_costs"),
+                patch.object(OCPReportDBAccessor, "populate_tag_based_costs"),
+                patch("masu.database.ocp_report_db_accessor.trino_table_exists", return_value=False),
+            ]
+        for active in patches:
+            active.start()
+            self.addCleanup(active.stop)
+        updater.update_summary_cost_model_costs(summary_range)
+
+        with schema_context(self.schema):
+            rows = list(
+                RatesToUsage.objects.filter(source_uuid=self.ocp_provider_uuid, usage_start__gte=start.date())
+                .exclude(metric_type="markup")
+                .values(
+                    "uuid",
+                    "metric",
+                    "custom_name",
+                    "monthly_cost_type",
+                    "calculated_cost",
+                    "metered_quantity",
+                    "rate_value",
+                )
+            )
+        written = Counter(row["metric"] for row in rows)
+        # The test provider's cost model: every usage rate plus monthly node, cluster and PVC rates.
+        for metric in (
+            *USAGE_METRICS_IN_FIXTURE_COST_MODEL,
+            "node_cost_per_month",
+            "cluster_cost_per_month",
+            "pvc_cost_per_month",
+        ):
+            self.assertIn(metric, written)
+        for row in rows:
+            with self.subTest(custom_name=row["custom_name"], monthly_cost_type=row["monthly_cost_type"]):
+                self.assertIsNotNone(row["metric"])
+                if row["calculated_cost"] is None:
+                    self.assertIsNone(row["rate_value"])
+                    continue
+                product = row["metered_quantity"] * row["rate_value"]
+                # GPU costs round rate / days to 9 places before multiplying.
+                self.assertLessEqual(abs(row["calculated_cost"] - product), Decimal("1e-6") * max(1, abs(product)))
