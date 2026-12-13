@@ -29,7 +29,9 @@ from masu.util.ocp.common import get_amortized_monthly_cost_model_rate
 from reporting.provider.ocp.models import OCPUsageLineItemDailySummary
 from reporting.provider.ocp.models import OCPUsageReportPeriod
 from reporting.provider.ocp.models import RatesToUsage
+from reporting.provider.ocp.self_hosted_models import OCPGPUUsageLineItemDaily
 from reporting.provider.ocp.self_hosted_models import OCPNamespaceLabelsLineItemDaily
+from reporting.provider.ocp.self_hosted_models import OCPNodeLabelsLineItem
 from reporting.provider.ocp.self_hosted_models import OCPUsageLineItemDailySummaryStaging
 from reporting.provider.ocp.self_hosted_models import OCPVMUsageLineItem
 from reporting.provider.ocp.self_hosted_models import OCPVMUsageLineItemDaily
@@ -448,6 +450,73 @@ class VirtualMachineRatesToUsageMeteringTest(_MeteringFixture):
         self.assertEqual(len(rows), 2)
         for row in rows:
             self.assertMetered(row, row_metric, Decimal("60"), Decimal(1) / 2 / 30)
+
+    def test_gpu_rows_meter_gpu_months(self):
+        """A pod on 2 of 7 MIG slices for 12 hours; the node reports 24 hours with one GPU.
+
+        Allocated: 0.5 GPU-days * 2/7 / 30 days. Unallocated: 24 * 7 - 12 * 2 = 144 unused slice-hours,
+        / (30 days * 24 hours * 7 slices).
+        """
+        node = "metering-gpu-node"
+        with schema_context(self.schema):
+            OCPGPUUsageLineItemDaily.objects.create(
+                source=str(self.ocp_provider_uuid),
+                year="2026",
+                month="06",
+                usage_start=DAY,
+                node=node,
+                namespace="metering-ns",
+                pod="metering-gpu-pod",
+                gpu_uuid="GPU-metering",
+                gpu_model_name="A100",
+                gpu_vendor_name="nvidia_com_gpu",
+                gpu_pod_uptime=43200.0,
+                mig_profile="2g.20gb",
+                mig_slice_count=2,
+                gpu_max_slices=7,
+            )
+            labels = (
+                '{"nvidia_com_gpu_present": "True", "nvidia_com_gpu_count": "1", "nvidia_com_gpu_product": "A100"}'
+            )
+            for hour in range(24):
+                OCPNodeLabelsLineItem.objects.create(
+                    source=str(self.ocp_provider_uuid),
+                    year="2026",
+                    month="06",
+                    usage_start=DAY,
+                    interval_start=datetime(2026, 6, 1, hour, tzinfo=settings.UTC),
+                    node=node,
+                    node_labels=labels,
+                )
+        metric = "gpu_cost_per_month"
+        self._run(
+            "monthly_cost_gpu_rtu.sql",
+            {
+                "metric": metric,
+                "amortized_denominator": 30,
+                "cluster_id": "metering-cluster",
+                "cluster_alias": "metering-cluster",
+                "tag_key": "nvidia_com_gpu",
+                "value_rates": {"A100": Decimal("700")},
+            },
+            single=False,
+        )
+        with schema_context(self.schema):
+            rows = {
+                row.namespace: row
+                for row in RatesToUsage.objects.filter(report_period_id=self.report_period.id, metric=metric)
+            }
+        self.assertEqual(set(rows), {"metering-ns", "GPU unallocated"})
+        # The cost rounds rate / days to 9 places (decimal(24,9)); the metered values are exact.
+        allocated, unallocated = rows["metering-ns"], rows["GPU unallocated"]
+        self.assertEqual(allocated.rate_value, Decimal("700"))
+        self.assertAlmostEqual(allocated.metered_quantity, Decimal("0.5") * 2 / 7 / 30, places=12)
+        self.assertAlmostEqual(allocated.calculated_cost, allocated.metered_quantity * allocated.rate_value, places=6)
+        self.assertEqual(unallocated.rate_value, Decimal("700"))
+        self.assertAlmostEqual(unallocated.metered_quantity, Decimal(144) / (30 * 24 * 7), places=12)
+        self.assertAlmostEqual(
+            unallocated.calculated_cost, unallocated.metered_quantity * unallocated.rate_value, places=6
+        )
 
 
 class TagRatesToUsageMeteringTest(_MeteringFixture):

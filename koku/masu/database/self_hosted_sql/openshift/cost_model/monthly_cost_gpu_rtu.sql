@@ -1,3 +1,5 @@
+-- Metering (COST-7529): metric, metered_quantity (gpu-months) and rate_value
+-- (the monthly rate as entered), with calculated_cost = metered_quantity * rate_value.
 -- Phase 3: RTU INSERT
 INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     uuid,
@@ -22,7 +24,10 @@ INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     monthly_cost_type,
     calculated_cost,
     cost_category_id,
-    rate_id
+    rate_id,
+    metric,
+    metered_quantity,
+    rate_value
 )
 SELECT
     uuid_generate_v4() as uuid,
@@ -112,7 +117,34 @@ SELECT
     0 AS calculated_cost,
     {%- endif %}
     cat_ns.cost_category_id,
-    {{rate_uuid}} AS rate_id
+    {{rate_uuid}} AS rate_id,
+    {{metric}} AS metric,
+    -- gpu-months: GPU-days used (times the MIG slice share) / days in month
+    (gpu.gpu_pod_uptime / 86400.0) *
+        CASE
+            WHEN gpu.mig_slice_count IS NOT NULL AND gpu.gpu_max_slices IS NOT NULL AND gpu.gpu_max_slices > 0
+            THEN CAST(gpu.mig_slice_count AS decimal(24,9)) / CAST(gpu.gpu_max_slices AS decimal(24,9))
+            ELSE 1.0
+        END / CAST({{amortized_denominator}} AS decimal(24,9)) AS metered_quantity,
+    {%- if rate is defined %}
+    CAST({{rate}} AS decimal(24,9)) AS rate_value
+    {%- elif value_rates is defined %}
+    CASE
+        {%- for value, value_rate in value_rates.items() %}
+        WHEN gpu.gpu_model_name = '{{value | sqlsafe}}'
+        THEN CAST({{value_rate}} AS decimal(24,9))
+        {%- endfor %}
+        {%- if default_rate is defined %}
+        ELSE CAST({{default_rate}} AS decimal(24,9))
+        {%- else %}
+        ELSE 0
+        {%- endif %}
+    END AS rate_value
+    {%- elif default_rate is defined %}
+    CAST({{default_rate}} AS decimal(24,9)) AS rate_value
+    {%- else %}
+    0 AS rate_value
+    {%- endif %}
 FROM {{schema | sqlsafe}}.openshift_gpu_usage_line_items_daily AS gpu
 LEFT JOIN {{schema | sqlsafe}}.reporting_ocp_cost_category_namespace AS cat_ns
     ON gpu.namespace LIKE cat_ns.namespace
@@ -147,7 +179,10 @@ INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     monthly_cost_type,
     calculated_cost,
     cost_category_id,
-    rate_id
+    rate_id,
+    metric,
+    metered_quantity,
+    rate_value
 )
 WITH cte_unutilized_uptime_hours AS (
     -- MIG-aware unallocated GPU calculation per GPU model:
@@ -254,7 +289,29 @@ SELECT
     0 AS calculated_cost,
     {%- endif %}
     NULL AS cost_category_id,
-    {{rate_uuid}} AS rate_id
+    {{rate_uuid}} AS rate_id,
+    {{metric}} AS metric,
+    -- gpu-months: unused slice-hours / (hours in month * slices per GPU)
+    hrs.unutilized_uptime / CAST({{amortized_denominator}} * 24 * hrs.max_slices_per_gpu AS decimal(24,9)) AS metered_quantity,
+    {%- if rate is defined %}
+    CAST({{rate}} AS decimal(24,9)) AS rate_value
+    {%- elif value_rates is defined %}
+    CASE
+        {%- for value, value_rate in value_rates.items() %}
+        WHEN hrs.model = '{{value | sqlsafe}}'
+        THEN CAST({{value_rate}} AS decimal(24,9))
+        {%- endfor %}
+        {%- if default_rate is defined %}
+        ELSE CAST({{default_rate}} AS decimal(24,9))
+        {%- else %}
+        ELSE 0
+        {%- endif %}
+    END AS rate_value
+    {%- elif default_rate is defined %}
+    CAST({{default_rate}} AS decimal(24,9)) AS rate_value
+    {%- else %}
+    0 AS rate_value
+    {%- endif %}
 FROM cte_unutilized_uptime_hours as hrs
 WHERE unutilized_uptime > 0
 RETURNING 1;
