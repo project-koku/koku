@@ -7,8 +7,11 @@
 **Status**: design agreed with product (Pau Garcia Quiles) on 2026-11-30. In progress on the branch
 (2026-12-13): migration `0358` adds the columns (M1); every rate writer stores `metric`,
 `metered_quantity` and `rate_value`: usage rates (M2) and the monthly, tag, VM, GPU and project
-writers (M3), and rates of 0 write rows on the RTU path (M4), tested in `masu/test/database/test_rtu_metering.py` (each writer, and a whole cost
-model run with `ONPREM=True` and `False`). Product answered units, capacity and zero rates on
+writers (M3), and rates of 0 write rows on the RTU path (M4), tested in
+`masu/test/database/test_rtu_metering.py` (each writer, and a whole cost model run with `ONPREM=True`
+and `False`). The breakdown carries the metering on its project leaves, with `unit` and `rate_value`
+in the API (M5; `0359` adds the breakdown's `rate_value`, to be folded into `0358`). Capacity in the
+API is not done yet (M5b). Product answered units, capacity and zero rates on
 2026-12-08 (see "Decisions"); tiered rates decided 2026-12-13; COST-4415 scope is still open.
 **Branch**: `mpovolny/rtu-hardening` (plan in `dev/rtu-hardening/rtu-race-map.md`, "COST-7529 metering").
 
@@ -80,7 +83,7 @@ So a project that used 25 % of a node for one day of a 30-day month metered
 | `rates_to_usage` | `metric` | text, nullable | every row from a price list rate (unit and meter identity survive rate deletion) |
 | `rates_to_usage` | `metered_quantity` | decimal(33,15), nullable | usage, monthly, tag, VM, GPU, project rows; NULL for distributed and markup rows |
 | `rates_to_usage` | `rate_value` | decimal(33,15), nullable | the same rows |
-| `reporting_ocp_cost_breakdown_p` | `metric`, `metered_quantity` | as above | per-rate leaves; NULL on inner nodes (they mix units) |
+| `reporting_ocp_cost_breakdown_p` | `metric`, `metered_quantity`, `rate_value` | as above | per-rate project leaves; NULL on inner nodes (they mix units). `rate_value` is NULL when the leaf's rows have different rates |
 
 Nullable, no defaults: safe for the previous release's inserts (repo migration rule). On the
 partitioned parents the columns propagate to the partitions.
@@ -127,7 +130,11 @@ such rates. They count toward the RTU sizing before the prod flag.
 - **Breakdown API** (`GET /breakdown/openshift/cost/`): leaves gain `metric`, `unit`,
   `metered_quantity` and `rate_value`; inner nodes have none (mixed units). `rate_value` is
   converted to the requested currency like the costs (`exchange_rate`). Zero-cost leaves are listed
-  (they are the point for metering users); `filter[max_depth]` is unaffected.
+  (they are the point for metering users); `filter[max_depth]` is unaffected. Only project usage
+  leaves are metered: distributed (overhead) and markup leaves have no metering. A leaf's
+  `rate_value` is null when its rows had different rates: a tag rate's values, or a rate changed
+  within the date bucket; `metered_quantity` is still the bucket's sum. Implemented 2026-12-13 (the
+  unit comes from `COST_MODEL_METRIC_MAP`).
 - **Capacity**: required for every dimension (product, 2026-12-08). RTU stores node and cluster CPU
   and memory capacity today; storage, GPU and VM capacity are added in increments (see "Decisions").
 - **OpenAPI** (`docs/specs/openapi.json`) and the QE plan (`docs/tests/COST-7249/`) updated with the
@@ -163,8 +170,8 @@ the monthly unit" (metering layer), the capacity bullet in "OpenShift coverage",
    PVC), GPU (count and memory), VMs (instance type vCPUs and memory; requests and limits for
    custom-sized VMs). The order of increments is ours to propose. Proposed order, by how close the
    source data is:
-   - CPU and memory: already on RTU (`node_capacity_*`, `cluster_capacity_*`); exposed with the API
-     (M5).
+   - CPU and memory: already on RTU (`node_capacity_*`, `cluster_capacity_*`); exposed in the API
+     with the other dimensions (M5b), since the breakdown needs capacity columns for all of them.
    - Storage: `persistentvolumeclaim_capacity_gigabyte` is in the daily summary; storage and PVC rows
      copy it.
    - GPU: `memory_capacity_gb` and the GPU count are in `reporting_ocp_gpu_summary_p`; the GPU
