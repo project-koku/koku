@@ -83,7 +83,12 @@ wait-image)
     [[ -n "${KONFLUX_PR:-}" ]] || { echo "set KONFLUX_PR=<pr number>" >&2; exit 1; }
     url="https://quay.io/api/v1/repository/${KONFLUX_REPO#quay.io/}/tag/?specificTag=${IMAGE_TAG}"
     for _ in $(seq 1 90); do
-        if curl -sf "${url}" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["tags"] else 1)'; then
+        # A quay error leaves curl's output empty: treat anything unreadable as "not there yet".
+        if curl -sf "${url}" | python3 -c 'import json,sys
+try:
+    sys.exit(0 if json.load(sys.stdin)["tags"] else 1)
+except (ValueError, KeyError):
+    sys.exit(1)'; then
             echo "image ready: ${IMAGE}:${IMAGE_TAG}"
             exit 0
         fi

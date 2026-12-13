@@ -149,6 +149,23 @@ rtu-totals)
            FROM ${SCHEMA}.rates_to_usage r JOIN public.api_provider p ON p.uuid = r.source_uuid
            WHERE p.name = '${2:-RTU cluster A}' GROUP BY 1 ORDER BY 1;"
     ;;
+metering-check)
+    # COST-7529: per metric, rate rows (markup and distribution excluded) without metering and the largest
+    # |calculated_cost - metered_quantity * rate_value|; both should be 0 (GPU rows round to ~1e-9)
+    db -c "SELECT coalesce(r.monthly_cost_type, '-') AS monthly_cost_type, r.metric_type, r.metric,
+                  count(*) AS rows,
+                  count(*) FILTER (WHERE r.metric IS NULL) AS no_metric,
+                  count(*) FILTER (WHERE r.calculated_cost IS NOT NULL
+                                     AND (r.metered_quantity IS NULL OR r.rate_value IS NULL)) AS unmetered,
+                  max(abs(r.calculated_cost - r.metered_quantity * r.rate_value))::numeric(30,12) AS max_error
+           FROM ${SCHEMA}.rates_to_usage r
+           WHERE r.usage_start >= date_trunc('month', current_date) - interval '1 month'
+             AND r.metric_type != 'markup'
+             AND (r.monthly_cost_type IS NULL OR r.monthly_cost_type NOT IN (
+                 'worker_distributed', 'platform_distributed', 'gpu_distributed',
+                 'unattributed_storage', 'unattributed_network'))
+           GROUP BY 1, 2, 3 ORDER BY 1, 3;"
+    ;;
 delete-source)
     # Scenario E8; optional second argument rtu-cluster-b (default) or rtu-cluster-a
     in_pod python3 /tmp/rtu/rtu_setup.py delete-source ${2:+--cluster "$2"}
