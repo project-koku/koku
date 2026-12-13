@@ -8,7 +8,7 @@
 (2026-12-07): migration `0358` adds the columns (M1); the usage-rate rows store `metric`,
 `metered_quantity` and `rate_value` (M2, `insert_usage_rates_to_usage.sql`, test
 `masu/test/database/test_rtu_metering.py`). Product answered units, capacity and zero rates on
-2026-12-08 (see "Decisions"); tiered rates and COST-4415 scope are still open.
+2026-12-08 (see "Decisions"); tiered rates decided 2026-12-13; COST-4415 scope is still open.
 **Branch**: `mpovolny/rtu-hardening` (plan in `dev/rtu-hardening/rtu-race-map.md`, "COST-7529 metering").
 
 ## The requirement
@@ -168,13 +168,16 @@ the monthly unit" (metering layer), the capacity bullet in "OpenShift coverage",
    an error; the metering-only use case depends on it. A filter that hides them is fine as a view
    control, not as the default. The RTU-only change above is consistent with this.
 
+5. **Tiered rates**: no tiers for now (Martin, 2026-12-13). The API accepts several tiers with usage
+   ranges, but both cost paths charge only the first tier's value (`cost_model_db_accessor.py`
+   `price_list` reads `Rate.default_rate`, which `extract_default_rate` in `rate_sync.py` fills from
+   the first tier); tier handling was removed in 2020 (#1828). In production no cost model or price
+   list has a rate with more than one tier, and the cost model history has them only from a 2019
+   automated test suite; the UI edits only the first tier. Metering uses the rate that is charged.
+
 ## Open questions
 
-1. Tiered rates: the API accepts several tiers with usage ranges, but both cost paths charge only the
-   first tier's value (`cost_model_db_accessor.py` on the legacy path, `extract_default_rate` in
-   `rate_sync.py` for price list rates). Metering follows the calculation (one row per meter, the
-   rate applied); whether tiers should be charged at all is a separate cost model question.
-2. Raw cloud cost per service in the breakdown (COST-4415): first release or follow-up.
+1. Raw cloud cost per service in the breakdown (COST-4415): first release or follow-up.
 
 ## Verification
 
