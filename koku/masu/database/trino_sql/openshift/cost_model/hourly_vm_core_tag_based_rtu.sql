@@ -102,7 +102,9 @@ SELECT
     lids.cost_category_id,
     CAST({{rate_uuid}} AS uuid) AS rate_id,
     {{metric}} AS metric,
-    CAST(max(vm_usage.vm_cpu_cores) AS DECIMAL(33, 15)) * CAST(max(vm_usage.vm_interval_hours) AS DECIMAL(33, 15)) AS metered_quantity,
+    -- Computed in double and cast once: Trino cuts decimal products and quotients of these
+    -- precisions to 6 decimal places.
+    CAST(CAST(max(vm_usage.vm_cpu_cores) AS DOUBLE) * max(vm_usage.vm_interval_hours) AS DECIMAL(33, 15)) AS metered_quantity,
     {%- if value_rates is defined and value_rates %}
     CASE
         {%- for value, rate in value_rates.items() %}

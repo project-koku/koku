@@ -136,11 +136,15 @@ SELECT
     CAST(NULL AS integer) AS cost_category_id,
     CAST({{rate_uuid}} AS uuid) AS rate_id,
     {{metric}} AS metric,
-    CASE
-        WHEN nc.node_count < 1
-        THEN 1
-        ELSE 1 / nc.node_count
-    END / CAST({{amortized_denominator}} AS DECIMAL(33, 15)) AS metered_quantity,
+    -- Computed in double and cast once: Trino cuts decimal products and quotients of these
+    -- precisions to 6 decimal places.
+    CAST(1e0 / (
+        CASE
+            WHEN nc.node_count < 1
+            THEN 1e0
+            ELSE CAST(nc.node_count AS DOUBLE)
+        END * {{amortized_denominator}}
+    ) AS DECIMAL(33, 15)) AS metered_quantity,
     fd.rate_value
 FROM filtered_data as fd
 JOIN node_count as nc

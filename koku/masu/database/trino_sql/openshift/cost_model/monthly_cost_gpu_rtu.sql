@@ -294,7 +294,9 @@ SELECT
     CAST({{rate_uuid}} AS uuid) AS rate_id,
     {{metric}} AS metric,
     -- gpu-months: unused slice-hours / (hours in month * slices per GPU)
-    CAST(hrs.unutilized_uptime / CAST({{amortized_denominator}} * 24 * hrs.max_slices_per_gpu AS decimal(24,9)) AS DECIMAL(33, 15)) AS metered_quantity,
+    -- Computed in double and cast once: Trino cuts decimal products and quotients of these
+    -- precisions to 6 decimal places.
+    CAST(CAST(hrs.unutilized_uptime AS DOUBLE) / ({{amortized_denominator}} * 24 * hrs.max_slices_per_gpu) AS DECIMAL(33, 15)) AS metered_quantity,
     {%- if rate is defined %}
     CAST({{rate}} AS decimal(24,9)) AS rate_value
     {%- elif value_rates is defined %}

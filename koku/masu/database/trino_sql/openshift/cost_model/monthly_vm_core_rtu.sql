@@ -119,7 +119,9 @@ SELECT
     lids.cost_category_id,
     CAST({{rate_uuid}} AS uuid) AS rate_id,
     {{metric}} AS metric,
-    CAST(max(vm_usage.vm_cpu_cores) AS DECIMAL(33, 15)) / CAST({{amortized_denominator}} AS DECIMAL(33, 15)) AS metered_quantity,
+    -- Computed in double and cast once: Trino cuts decimal products and quotients of these
+    -- precisions to 6 decimal places.
+    CAST(CAST(max(vm_usage.vm_cpu_cores) AS DOUBLE) / {{amortized_denominator}} AS DECIMAL(33, 15)) AS metered_quantity,
     CAST({{monthly_rate}} AS DECIMAL(33, 15)) AS rate_value
 FROM
     postgres.{{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS lids
