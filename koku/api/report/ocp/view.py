@@ -14,6 +14,7 @@ from api.common.throttling import OcpReportQueryThrottle
 from api.common.throttling import OcpReportQueryTightenThrottle
 from api.common.throttling import OcpTagQueryThrottle
 from api.metrics.constants import COST_MODEL_METRIC_MAP
+from api.metrics.constants import UNLEASH_METRICS_GPU
 from api.models import Provider
 from api.report.ocp.query_handler import OCPReportQueryHandler
 from api.report.ocp.serializers import OCPCostBreakdownQueryParamSerializer
@@ -135,9 +136,15 @@ class OCPCostBreakdownView(OCPView):
     # Metering (COST-7529): leaves only. Inner nodes mix units, so they have none.
     METERING_FIELDS = ("metric", "unit", "metered_quantity", "rate_value")
 
-    @staticmethod
-    def _unit(metric):
-        return COST_MODEL_METRIC_MAP.get(metric, {}).get("label_measurement_unit") if metric else None
+    # Every metric's unit, flag-gated ones included: a stored row means its rate existed.
+    METRIC_UNITS = {
+        metric: definition["label_measurement_unit"]
+        for metric, definition in {**COST_MODEL_METRIC_MAP, **UNLEASH_METRICS_GPU}.items()
+    }
+
+    @classmethod
+    def _unit(cls, metric):
+        return cls.METRIC_UNITS.get(metric) if metric else None
 
     @classmethod
     def _add_units(cls, data_item):

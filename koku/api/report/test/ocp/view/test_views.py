@@ -28,6 +28,7 @@ from rest_framework.test import APIClient
 
 from api.iam.test.iam_test_case import IamTestCase
 from api.iam.test.iam_test_case import RbacPermissions
+from api.metrics.constants import METRIC_CHOICES
 from api.models import User
 from api.provider.models import Provider
 from api.query_handler import TruncDayString
@@ -2594,6 +2595,13 @@ class OCPCostBreakdownTotalsTest(MasuTestCase):
                 self.assertIsNone(ns_b["rate_value"])
                 for path in ("total_cost", "project.usage_cost"):
                     self.assertEqual(set(self._metering(data, path).values()), {None}, path)
+
+    def test_every_cost_model_metric_has_a_unit(self):
+        """Leaves of any rate get a unit, GPU included (its metric definition is behind a flag)."""
+        for metric in METRIC_CHOICES:
+            with self.subTest(metric=metric):
+                self.assertTrue(OCPCostBreakdownView._unit(metric))
+        self.assertEqual(OCPCostBreakdownView._unit("gpu_cost_per_month"), "gpu-month")
 
     def test_costs_are_converted_to_the_requested_currency(self):
         """Every amount and meta.total use the handler's exchange rate (QE plan BD-33).
