@@ -576,7 +576,7 @@ open questions on this decision set.
 | [phased-delivery.md](./phased-delivery.md) | DD | 5-phase plan with per-phase artifacts, validation criteria, rollback strategy, risk register |
 | [risk-register.md](./risk-register.md) | Ref | Consolidated risk register (R1-R20), decision rationales, benchmarking plan, phase matrix |
 | [metering.md](./metering.md) | DD | Metering on `rates_to_usage` ([COST-7529](https://redhat.atlassian.net/browse/COST-7529)): metered quantity, rate applied and zero-rate rows per price list rate; schema, per-writer quantities, API fields, plan |
-| [tiered-rates.md](./tiered-rates.md) | Ref | Tiered rates: accepted by the API, only the first tier charged since 2020 (#1828), never used by a customer in production (2026-12-13 check); why metering has no tiers |
+| [tiered-rates.md](./tiered-rates.md) | Ref | Tiered rates: accepted by the API, only the first tier charged since 2020 (#1828), no current use in production (2026-12-13 check); why metering has no tiers |
 | [open-concerns.md](./open-concerns.md) | Ref | Concerns register (all resolved): 5 concerns with due diligence findings, Gaps A-F closed with conservative defaults in `api-and-frontend.md`. |
 | [test-plan.md](./test-plan.md) | QA | IEEE 829 test plan for Phase 1: 7 TDD phases, 68 test cases, 7 checkpoints, 12 due diligence findings. |
 

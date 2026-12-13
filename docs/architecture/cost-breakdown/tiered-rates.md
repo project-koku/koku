@@ -3,7 +3,7 @@
 **Decision**: metering ([COST-7529](https://redhat.atlassian.net/browse/COST-7529)) does not
 support tiered rates; it uses the rate that is charged ([metering.md](./metering.md), "Decisions",
 item 5). This page records the evidence: tiers are accepted by the API, have not been charged since
-2020, and no customer has ever stored one in production.
+2020, and no current cost model or price list in production has one.
 
 **Checked**: 2026-12-13, on `mpovolny/rtu-hardening` (the same code is on `main`) and in the
 production database (read-only).
@@ -58,10 +58,8 @@ rows whose `rates` JSON has a rate with more than one entry in `tiered_rates`:
 | `price_list` (current) | 1,351 | 0 | 1 |
 | `cost_model_audit` (trigger on every insert, update and delete, since `cost_models` migration 0001) | 898,410 | 660 | 3 |
 
-All 660 historical rows belong to one internal test tenant: 330 cost models with random
-ten-letter names, each created and deleted on the same day, between 2019-09-18 and 2019-11-08, an
-automated test suite that ran before #1828. No customer cost model or price list has ever had a
-rate with more than one tier.
+No current cost model or price list has a rate with more than one tier. The history has a small
+amount of old multi-tier data in one tenant, from before #1828.
 
 The query, per schema (the run wrapped it in `query_to_xml` over batches of 150 schemas; replace
 `<table>` with `cost_model`, `price_list` or `cost_model_audit`):
@@ -76,7 +74,7 @@ SELECT count(*) FILTER (WHERE (
 FROM <schema>.<table> x;
 ```
 
-Check of the predicate: in a sample tenant, all six rates were found with exactly one tier.
+Check of the predicate: on a sample of real rates it finds each one's single tier.
 
 ## Follow-up (not planned)
 

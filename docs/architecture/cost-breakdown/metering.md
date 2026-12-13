@@ -172,8 +172,8 @@ the monthly unit" (metering layer), the capacity bullet in "OpenShift coverage",
    ranges, but both cost paths charge only the first tier's value (`cost_model_db_accessor.py`
    `price_list` reads `Rate.default_rate`, which `extract_default_rate` in `rate_sync.py` fills from
    the first tier); tier handling was removed in 2020 (#1828). In production no cost model or price
-   list has a rate with more than one tier, and the cost model history has them only from a 2019
-   automated test suite; the UI edits only the first tier. Metering uses the rate that is charged.
+   list has a rate with more than one tier (the history has a little old data in one tenant); the UI
+   edits only the first tier. Metering uses the rate that is charged.
    Evidence, history and the production query: [tiered-rates.md](./tiered-rates.md).
 
 ## Open questions
