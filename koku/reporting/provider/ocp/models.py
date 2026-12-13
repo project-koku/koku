@@ -1188,6 +1188,8 @@ class OCPCostUIBreakDownP(models.Model):
     # Metering (COST-7529): set on per-rate leaves only; inner nodes mix units.
     metric = models.TextField(null=True)
     metered_quantity = models.DecimalField(max_digits=33, decimal_places=15, null=True)
+    # The leaf's rate when all its rows share one (a tag rate's values may differ); NULL otherwise.
+    rate_value = models.DecimalField(max_digits=33, decimal_places=15, null=True)
     raw_currency = models.TextField(null=True)
     # path/parent_path are built by concatenating up to 2 k8s names (max 253 chars each,
     # see rates_to_usage.namespace/node) plus a custom_name (max 50) and fixed segment
