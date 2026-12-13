@@ -1208,6 +1208,8 @@ AND (month = {{month_no_zero}} OR month = {{month}})
         rate_uuid=None,
         custom_name=None,
         use_rtu: bool = False,
+        metric=None,
+        monthly_rate=None,
     ):
         """
         Populate the monthly cost of a customer.
@@ -1222,6 +1224,8 @@ AND (month = {{month_no_zero}} OR month = {{month}})
             end_date (datetime, str): The end_date to calculate monthly_cost.
             distribution: Choice of monthly distribution ex. memory
             provider_uuid (str): The str of the provider UUID
+            metric (str): The rate's metric, stored on RTU rows for metering. ex: "node_cost_per_month"
+            monthly_rate (decimal): The monthly rate as entered (rate is amortized per day); RTU only.
         """
         if cost_type == "OCP_VM_CORE" and not trino_table_exists(self.schema, "openshift_vm_usage_line_items"):
             return
@@ -1289,6 +1293,10 @@ AND (month = {{month_no_zero}} OR month = {{month}})
             "rate_uuid": rate_uuid,
             "custom_name": custom_name or cost_type,
             "metric_type": self._get_routing_metric_type(cost_type=cost_type, distribution=distribution),
+            # Metering (COST-7529): quantity in the rate's monthly unit, rate as entered.
+            "metric": metric,
+            "monthly_rate": monthly_rate,
+            "amortized_denominator": DateHelper().days_in_month(start_date),
         }
         insert_sql = pkgutil.get_data("masu.database", cost_type_file)
         insert_sql = insert_sql.decode("utf-8")

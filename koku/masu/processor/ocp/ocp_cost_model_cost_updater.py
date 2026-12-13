@@ -345,6 +345,8 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
                     rate_uuid=rate_info.get("rate_uuid"),
                     custom_name=rate_info.get("custom_name"),
                     use_rtu=use_rtu,
+                    metric=rate_term,
+                    monthly_rate=rate,
                 )
 
     def _update_monthly_tag_based_cost(self, start_date, end_date, use_rtu: bool = False):  # noqa: C901

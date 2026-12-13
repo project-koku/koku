@@ -2,11 +2,11 @@
 # Copyright 2026 Red Hat Inc.
 # SPDX-License-Identifier: Apache-2.0
 #
-"""Metering on rates_to_usage (COST-7529): usage-rate rows carry metric, quantity and rate.
+"""Metering on rates_to_usage (COST-7529): RTU rows carry metric, quantity and rate.
 
-Runs the real insert_usage_rates_to_usage.sql for one daily summary row and a price list with
-one rate per usage metric. Every row must satisfy calculated_cost = metered_quantity * rate_value,
-with the quantity in the metric's unit and the rate as entered in the price list.
+Runs the real RTU insert templates for one daily summary row. Every row must satisfy
+calculated_cost = metered_quantity * rate_value, with the quantity in the metric's unit and the
+rate as entered in the price list (per month for monthly rates).
 """
 import uuid
 from datetime import date
@@ -22,6 +22,7 @@ from cost_models.models import PriceListCostModelMap
 from cost_models.models import Rate
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.test import MasuTestCase
+from masu.util.ocp.common import get_amortized_monthly_cost_model_rate
 from reporting.provider.ocp.models import OCPUsageLineItemDailySummary
 from reporting.provider.ocp.models import OCPUsageReportPeriod
 from reporting.provider.ocp.models import RatesToUsage
@@ -46,8 +47,8 @@ USAGE_RATES = {
 }
 
 
-class RatesToUsageMeteringTest(MasuTestCase):
-    """insert_usage_rates_to_usage.sql writes metric, metered_quantity and rate_value."""
+class _MeteringFixture(MasuTestCase):
+    """A cost model with one usage rate per metric and one daily summary row (June 2026)."""
 
     def setUp(self):
         super().setUp()
@@ -112,6 +113,10 @@ class RatesToUsageMeteringTest(MasuTestCase):
                 cluster_capacity_memory_gigabyte_hours=Decimal("3072"),
             )
 
+
+class RatesToUsageMeteringTest(_MeteringFixture):
+    """insert_usage_rates_to_usage.sql writes metric, metered_quantity and rate_value."""
+
     def _rows(self):
         with schema_context(self.schema):
             # The pipeline passes uuid.UUID values; a plain string would bind as text.
@@ -139,4 +144,51 @@ class RatesToUsageMeteringTest(MasuTestCase):
         """The metering invariant: calculated_cost = metered_quantity * rate_value on every row."""
         for metric, row in self._rows().items():
             with self.subTest(metric=metric):
+                self.assertAlmostEqual(row.calculated_cost, row.metered_quantity * row.rate_value, places=9)
+
+
+# cost_type -> (metric, monthly rate, expected quantity). The row in setUp used 3 of the node's
+# 192 effective core-hours (cpu distribution), the cluster has 768, the node 8 cores; June has 30
+# days. A whole node for a whole month would meter exactly 1 node-month.
+MONTHLY_RATES = {
+    "Node": ("node_cost_per_month", Decimal("300"), Decimal("3") / Decimal("192") / Decimal("30")),
+    "Cluster": ("cluster_cost_per_month", Decimal("1000"), Decimal("3") / Decimal("768") / Decimal("30")),
+    "Node_Core_Month": (
+        "node_core_cost_per_month",
+        Decimal("12"),
+        Decimal("3") / Decimal("192") * Decimal("8") / Decimal("30"),
+    ),
+}
+
+
+class MonthlyRatesToUsageMeteringTest(_MeteringFixture):
+    """monthly_cost_cluster_and_node_rtu.sql meters fractions of the monthly unit."""
+
+    def _monthly_row(self, cost_type):
+        metric, monthly_rate, _ = MONTHLY_RATES[cost_type]
+        with schema_context(self.schema):
+            OCPReportDBAccessor(self.schema).populate_monthly_cost_sql(
+                cost_type,
+                "Infrastructure",
+                get_amortized_monthly_cost_model_rate(monthly_rate, DAY),
+                DAY,
+                DAY,
+                "cpu",
+                uuid.UUID(str(self.ocp_provider_uuid)),
+                cost_model_id=self.cost_model.uuid,
+                custom_name=metric,
+                use_rtu=True,
+                metric=metric,
+                monthly_rate=monthly_rate,
+            )
+            return RatesToUsage.objects.get(report_period_id=self.report_period.id, monthly_cost_type=cost_type)
+
+    def test_monthly_rows_meter_fractions_of_the_monthly_unit(self):
+        """Quantity = usage share / days in month; rate = the monthly rate as entered."""
+        for cost_type, (metric, monthly_rate, quantity) in MONTHLY_RATES.items():
+            with self.subTest(cost_type=cost_type):
+                row = self._monthly_row(cost_type)
+                self.assertEqual(row.metric, metric)
+                self.assertEqual(row.rate_value, monthly_rate)
+                self.assertAlmostEqual(row.metered_quantity, quantity, places=12)
                 self.assertAlmostEqual(row.calculated_cost, row.metered_quantity * row.rate_value, places=9)
