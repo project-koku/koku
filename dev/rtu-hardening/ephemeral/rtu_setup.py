@@ -175,6 +175,36 @@ def cmd_remove_rate(args):
     print(json.dumps({"removed_custom_name": target, "removed_rate_id": removed.get("rate_id")}))
 
 
+# Metering-only meters (COST-7529): rates of 0, one usage and one monthly, that no other rate uses.
+ZERO_RATES = (("cluster_core_cost_per_hour", "Supplementary"), ("node_core_cost_per_month", "Supplementary"))
+
+
+def cmd_add_zero_rates(_):
+    pl = price_list() or sys.exit("no RTU price list; run cost-models first")
+    rates = pl["rates"]
+    names = {r.get("custom_name") for r in rates}
+    added = []
+    for metric, cost_type in ZERO_RATES:
+        name = f"{metric}-zero"
+        if name in names:
+            continue
+        rates.append(
+            {
+                "metric": {"name": metric},
+                "custom_name": name,
+                "description": "metering only (rate of 0)",
+                "cost_type": cost_type,
+                "tiered_rates": [{"unit": pl["currency"], "value": 0}],
+            }
+        )
+        added.append(name)
+    if added:
+        body = {k: pl[k] for k in ("name", "description", "currency", "effective_start_date", "effective_end_date")}
+        body["rates"] = rates
+        call("PUT", f"{KOKU_API}/price-lists/{pl['uuid']}/", json=body)
+    print(json.dumps({"added": added}))
+
+
 def cmd_delete_source(args):
     """Scenario E8: delete one cluster's source through sources-api; koku then deletes the provider."""
     name = CLUSTERS[args.cluster]
@@ -318,6 +348,7 @@ def main():
     remove.add_argument("--custom-name")
     remove.set_defaults(func=cmd_remove_rate)
     sub.add_parser("show").set_defaults(func=cmd_show)
+    sub.add_parser("add-zero-rates").set_defaults(func=cmd_add_zero_rates)
     sub.add_parser("rbac-check").set_defaults(func=cmd_rbac_check)
     delete_cm = sub.add_parser("delete-cost-model")
     delete_cm.add_argument("--cluster", default="rtu-cluster-a", choices=sorted(CLUSTERS))

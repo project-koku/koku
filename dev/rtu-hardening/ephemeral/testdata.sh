@@ -15,6 +15,7 @@
 #   dev/rtu-hardening/ephemeral/testdata.sh upload        # nise data, previous month 1st .. today
 #   dev/rtu-hardening/ephemeral/testdata.sh verify        # tenant, migration 0355, FKs, RTU rows per month/rate
 #   dev/rtu-hardening/ephemeral/testdata.sh remove-rate   # drop one rate from the price list (scenario)
+#   dev/rtu-hardening/ephemeral/testdata.sh add-zero-rates  # metering-only rates of 0 (COST-7529)
 #   dev/rtu-hardening/ephemeral/testdata.sh show          # sources, price list, cost models
 #   dev/rtu-hardening/ephemeral/testdata.sh rbac-check    # can RBAC answer access queries for the test org?
 #   dev/rtu-hardening/ephemeral/testdata.sh clean         # delete the toolbox pod
@@ -115,6 +116,10 @@ verify)
     ;;
 remove-rate)
     in_pod python3 /tmp/rtu/rtu_setup.py remove-rate ${2:+--custom-name "$2"}
+    ;;
+add-zero-rates)
+    # COST-7529 M4: add metering-only rates of 0 (cluster core-hours, node core-months) to the price list
+    in_pod python3 /tmp/rtu/rtu_setup.py add-zero-rates
     ;;
 show)
     in_pod python3 /tmp/rtu/rtu_setup.py show
