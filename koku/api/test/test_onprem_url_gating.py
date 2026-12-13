@@ -48,6 +48,18 @@ OCP_ON_CLOUD_ROUTE_NAMES = (
 # Representative OCP-only / shared routes that must remain on-prem.
 OCP_AND_SHARED_ROUTE_NAMES = (
     "reports-openshift-costs",
+    "reports-events-costs",
+    "reports-events-usage",
+    "events-tags",
+    "events-tags-key",
+    "events-cost-forecasts",
+    "events-tenants",
+    "events-projects",
+    "events-services",
+    "events-meters",
+    "events-catalog-items",
+    "events-instance-types",
+    "events-users",
     "openshift-clusters",
     "server-status",
     "openshift-tags",

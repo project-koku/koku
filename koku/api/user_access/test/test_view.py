@@ -19,6 +19,8 @@ def build_rbac_permissions(rbac_dict):
         "aws.organizational_unit": {"read": []},
         "gcp.account": {"read": []},
         "gcp.project": {"read": []},
+        "events.tenant": {"read": []},
+        "events.project": {"read": []},
         "azure.subscription_guid": {"read": []},
         "openshift.cluster": {"read": []},
         "openshift.node": {"read": []},
@@ -36,7 +38,7 @@ def build_expected_ouput(testing_dict=None, default_access=False, default_write=
         testing_dict = {}
 
     expected_output = []
-    matrix_keys = ["any", "aws", "ocp", "azure", "gcp", "azure", "cost_model", "settings", "sources"]
+    matrix_keys = ["any", "aws", "ocp", "azure", "gcp", "events", "cost_model", "settings", "sources"]
     for key in matrix_keys:
         test_info = testing_dict.get(key, {})
         expected_format = {
@@ -51,7 +53,7 @@ def build_expected_ouput(testing_dict=None, default_access=False, default_write=
 class UserAccessViewTest(IamTestCase):
     """Tests the resource types views."""
 
-    NUM_ACCESS_CLASSES = 9
+    NUM_ACCESS_CLASSES = 10
 
     def setUp(self):
         """Set up the UserAccess view tests."""

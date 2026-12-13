@@ -42,6 +42,8 @@ def create_expected_access(access_dict=None, default_write=None, default_read=No
         "azure.subscription_guid": default_read,
         "gcp.account": default_read,
         "gcp.project": default_read,
+        "events.tenant": default_read,
+        "events.project": default_read,
         "openshift.cluster": default_read,
         "openshift.node": default_read,
         "openshift.project": default_read,

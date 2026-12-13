@@ -24,6 +24,8 @@ _RESOURCE_TYPE_LIST = [
     ("aws.organizational_unit", ["read"]),
     ("gcp.account", ["read"]),
     ("gcp.project", ["read"]),
+    ("events.tenant", ["read"]),
+    ("events.project", ["read"]),
     ("azure.subscription_guid", ["read"]),
     ("openshift.cluster", ["read"]),
     ("openshift.node", ["read"]),

@@ -8,6 +8,7 @@ from api.currency.view import get_currency
 from api.currency.view import get_exchange_rates
 from api.forecast.views import AWSCostForecastView
 from api.forecast.views import AzureCostForecastView
+from api.forecast.views import EventsCostForecastView
 from api.forecast.views import GCPCostForecastView
 from api.forecast.views import OCPAllCostForecastView
 from api.forecast.views import OCPAWSCostForecastView
@@ -35,6 +36,8 @@ from api.report.azure.openshift.view import OCPAzureStorageView
 from api.report.azure.view import AzureCostView
 from api.report.azure.view import AzureInstanceTypeView
 from api.report.azure.view import AzureStorageView
+from api.report.events.view import EventsCostView
+from api.report.events.view import EventsUsageView
 from api.report.gcp.openshift.view import OCPGCPCostView
 from api.report.gcp.openshift.view import OCPGCPInstanceTypeView
 from api.report.gcp.openshift.view import OCPGCPStorageView
@@ -60,6 +63,13 @@ from api.resource_types.azure_regions.view import AzureRegionView
 from api.resource_types.azure_services.view import AzureServiceView
 from api.resource_types.azure_subscription_guid.view import AzureSubscriptionGuidView
 from api.resource_types.cost_models.view import CostModelResourceTypesView
+from api.resource_types.events.view import EventsCatalogItemsView
+from api.resource_types.events.view import EventsInstanceTypesView
+from api.resource_types.events.view import EventsMetersView
+from api.resource_types.events.view import EventsProjectsView
+from api.resource_types.events.view import EventsServicesView
+from api.resource_types.events.view import EventsTenantsView
+from api.resource_types.events.view import EventsUsersView
 from api.resource_types.gcp_accounts.view import GCPAccountView
 from api.resource_types.gcp_projects.view import GCPProjectsView
 from api.resource_types.gcp_regions.view import GCPRegionView
@@ -95,6 +105,7 @@ from api.tags.aws.openshift.view import OCPAWSTagView
 from api.tags.aws.view import AWSTagView
 from api.tags.azure.openshift.view import OCPAzureTagView
 from api.tags.azure.view import AzureTagView
+from api.tags.events.view import EventsTagView
 from api.tags.gcp.openshift.view import OCPGCPTagView
 from api.tags.gcp.view import GCPTagView
 from api.tags.ocp.view import OCPTagView

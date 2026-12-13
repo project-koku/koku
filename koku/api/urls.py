@@ -41,6 +41,17 @@ from api.views import CostGroupsAddView
 from api.views import CostGroupsRemoveView
 from api.views import CostGroupsView
 from api.views import CostModelResourceTypesView
+from api.views import EventsCatalogItemsView
+from api.views import EventsCostForecastView
+from api.views import EventsCostView
+from api.views import EventsInstanceTypesView
+from api.views import EventsMetersView
+from api.views import EventsProjectsView
+from api.views import EventsServicesView
+from api.views import EventsTagView
+from api.views import EventsTenantsView
+from api.views import EventsUsageView
+from api.views import EventsUsersView
 from api.views import GCPAccountView
 from api.views import GCPCostForecastView
 from api.views import GCPCostView
@@ -114,6 +125,7 @@ from cost_models.static_exchange_rate_view import StaticExchangeRateListView
 from koku.cache import AWS_CACHE_PREFIX
 from koku.cache import AZURE_CACHE_PREFIX
 from koku.cache import CacheEnum
+from koku.cache import EVENTS_CACHE_PREFIX
 from koku.cache import GCP_CACHE_PREFIX
 from koku.cache import OPENSHIFT_ALL_CACHE_PREFIX
 from koku.cache import OPENSHIFT_AWS_CACHE_PREFIX
@@ -163,6 +175,26 @@ def get_shared_urlpatterns():
             "tags/openshift/infrastructures/all/<key>/",
             _cache_view(OCPAllTagView.as_view(), OPENSHIFT_ALL_CACHE_PREFIX),
             name="openshift-all-tags-key",
+        ),
+        path(
+            "tags/events/",
+            _cache_view(EventsTagView.as_view(), EVENTS_CACHE_PREFIX),
+            name="events-tags",
+        ),
+        path(
+            "tags/events/<key>/",
+            _cache_view(EventsTagView.as_view(), EVENTS_CACHE_PREFIX),
+            name="events-tags-key",
+        ),
+        path(
+            "reports/events/costs/",
+            _cache_view(EventsCostView.as_view(), EVENTS_CACHE_PREFIX),
+            name="reports-events-costs",
+        ),
+        path(
+            "reports/events/usage/",
+            _cache_view(EventsUsageView.as_view(), EVENTS_CACHE_PREFIX),
+            name="reports-events-usage",
         ),
         path(
             "reports/openshift/resources/virtual-machines/",
@@ -278,6 +310,14 @@ def get_shared_urlpatterns():
         path("resource-types/openshift-gpu-models/", OCPGpuModelsView.as_view(), name="openshift-gpu-models"),
         path("resource-types/openshift-nodes/", OCPNodesView.as_view(), name="openshift-nodes"),
         path("resource-types/cost-models/", CostModelResourceTypesView.as_view(), name="cost-models"),
+        path("resource-types/events-tenants/", EventsTenantsView.as_view(), name="events-tenants"),
+        path("resource-types/events-projects/", EventsProjectsView.as_view(), name="events-projects"),
+        path("resource-types/events-services/", EventsServicesView.as_view(), name="events-services"),
+        path("resource-types/events-meters/", EventsMetersView.as_view(), name="events-meters"),
+        path("resource-types/events-catalog-items/", EventsCatalogItemsView.as_view(), name="events-catalog-items"),
+        path("resource-types/events-instance-types/", EventsInstanceTypesView.as_view(), name="events-instance-types"),
+        path("resource-types/events-users/", EventsUsersView.as_view(), name="events-users"),
+        path("forecasts/events/costs/", EventsCostForecastView.as_view(), name="events-cost-forecasts"),
         path("forecasts/openshift/costs/", OCPCostForecastView.as_view(), name="openshift-cost-forecasts"),
         path(
             "forecasts/openshift/infrastructures/all/costs/",

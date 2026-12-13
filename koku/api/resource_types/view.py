@@ -23,9 +23,12 @@ from api.common.permissions.openshift_access import OpenShiftProjectPermission
 from api.query_params import get_tenant
 from api.resource_types.serializers import ResourceTypeSerializer
 from cost_models.models import CostModel
+from masu.processor import is_events_source_enabled
 from reporting.provider.aws.models import AWSCostSummaryByAccountP
 from reporting.provider.aws.models import AWSOrganizationalUnit
 from reporting.provider.azure.models import AzureCostSummaryByAccountP
+from reporting.provider.events.models import EventsCostSummaryByProjectP
+from reporting.provider.events.models import EventsCostSummaryByTenantP
 from reporting.provider.gcp.models import GCPCostSummaryByAccountP
 from reporting.provider.gcp.models import GCPCostSummaryByProjectP
 from reporting.provider.ocp.models import OCPCostSummaryByNodeP
@@ -122,6 +125,29 @@ class ResourceTypeView(APIView):
                 cost_model_dict,
                 settings_dict,
             ]
+            if is_events_source_enabled(tenant.schema_name):
+                events_tenant_count = EventsCostSummaryByTenantP.objects.values("tenant_id").distinct().count()
+                events_project_count = (
+                    EventsCostSummaryByProjectP.objects.exclude(project_id__isnull=True)
+                    .exclude(project_id="")
+                    .values("project_id")
+                    .distinct()
+                    .count()
+                )
+                data.extend(
+                    [
+                        {
+                            "value": "events.tenant",
+                            "path": "/api/cost-management/v1/resource-types/events-tenants/",
+                            "count": events_tenant_count,
+                        },
+                        {
+                            "value": "events.project",
+                            "path": "/api/cost-management/v1/resource-types/events-projects/",
+                            "count": events_project_count,
+                        },
+                    ]
+                )
             paginator = ResourceTypePaginator(data, request)
 
             return paginator.get_paginated_response(data)

@@ -70,6 +70,10 @@ class QueryParameters:
             (Provider.PROVIDER_GCP, "account", "gcp.account"),
             (Provider.PROVIDER_GCP, "gcp_project", "gcp.project"),
         ],
+        "events": [
+            (Provider.PROVIDER_EVENTS, "tenant", "events.tenant"),
+            (Provider.PROVIDER_EVENTS, "project", "events.project"),
+        ],
     }
 
     def __init__(self, request, caller, **kwargs):
@@ -185,6 +189,8 @@ class QueryParameters:
         provider_list = provider.split("_")
         if "all" in provider_list:
             for p, v in self.provider_resource_list.items():
+                if p == "events":
+                    continue
                 access.extend(v)
         else:
             for p in provider_list:

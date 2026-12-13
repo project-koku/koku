@@ -40,6 +40,7 @@ from api.report.aws.openshift.provider_map import OCPAWSProviderMap
 from api.report.aws.provider_map import AWSProviderMap
 from api.report.azure.openshift.provider_map import OCPAzureProviderMap
 from api.report.azure.provider_map import AzureProviderMap
+from api.report.events.provider_map import EventsProviderMap
 from api.report.gcp.openshift.provider_map import OCPGCPProviderMap
 from api.report.gcp.provider_map import GCPProviderMap
 from api.report.ocp.provider_map import OCPProviderMap
@@ -732,3 +733,10 @@ class GCPForecast(Forecast):
 
     provider = Provider.PROVIDER_GCP
     provider_map_class = GCPProviderMap
+
+
+class EventsForecast(Forecast):
+    """Events forecasting class."""
+
+    provider = Provider.PROVIDER_EVENTS
+    provider_map_class = EventsProviderMap

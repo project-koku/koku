@@ -68,6 +68,10 @@ class GCPCostForecastParamSerializer(ForecastParamSerializer):
     """GCP Cost Forecast Serializer."""
 
 
+class EventsCostForecastParamSerializer(ForecastParamSerializer):
+    """Events Cost Forecast Serializer."""
+
+
 class AzureCostForecastParamSerializer(ForecastParamSerializer):
     """Azure Cost Forecast Serializer."""
 

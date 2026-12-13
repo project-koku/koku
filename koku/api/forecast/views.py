@@ -15,11 +15,15 @@ from rest_framework.views import APIView
 from api.common.pagination import ForecastListPaginator
 from api.common.permissions import AwsAccessPermission
 from api.common.permissions import AzureAccessPermission
+from api.common.permissions import EventsAccessPermission
+from api.common.permissions import EventsProjectPermission
 from api.common.permissions import GcpAccessPermission
 from api.common.permissions import OpenShiftAccessPermission
+from api.common.permissions.events_access import EventsFeatureFlagMixin
 from api.common.permissions.openshift_all_access import OpenshiftAllAccessPermission
 from api.forecast.serializers import AWSCostForecastParamSerializer
 from api.forecast.serializers import AzureCostForecastParamSerializer
+from api.forecast.serializers import EventsCostForecastParamSerializer
 from api.forecast.serializers import GCPCostForecastParamSerializer
 from api.forecast.serializers import OCPAllCostForecastParamSerializer
 from api.forecast.serializers import OCPAWSCostForecastParamSerializer
@@ -30,6 +34,7 @@ from api.provider.models import Provider
 from api.query_params import QueryParameters
 from forecast import AWSForecast
 from forecast import AzureForecast
+from forecast import EventsForecast
 from forecast import GCPForecast
 from forecast import OCPAllForecast
 from forecast import OCPAWSForecast
@@ -135,3 +140,12 @@ class GCPCostForecastView(ForecastView):
     query_handler = GCPForecast
     serializer = GCPCostForecastParamSerializer
     tag_providers = [Provider.PROVIDER_GCP]
+
+
+class EventsCostForecastView(EventsFeatureFlagMixin, ForecastView):
+    """Events Cost Forecast View."""
+
+    permission_classes = (EventsAccessPermission | EventsProjectPermission,)
+    query_handler = EventsForecast
+    serializer = EventsCostForecastParamSerializer
+    tag_providers = [Provider.PROVIDER_EVENTS]
