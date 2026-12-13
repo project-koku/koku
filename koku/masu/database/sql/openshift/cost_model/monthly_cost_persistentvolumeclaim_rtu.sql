@@ -6,14 +6,20 @@
 -- Parameters:
 --   schema, start_date, end_date, source_uuid, report_period_id,
 --   rate, cost_type, rate_type, distribution, cost_model_id,
---   rate_uuid, custom_name
+--   rate_uuid, custom_name, metric, monthly_rate, amortized_denominator
+--
+-- Metering (COST-7529): `rate` is the monthly rate amortized per day. Each row
+-- stores the monthly rate as entered (rate_value) and the metered quantity in
+-- pvc-months: 1 / pvc_count / days in month, so that
+-- calculated_cost = metered_quantity * rate_value.
 
 INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     uuid, cost_model_id, report_period_id, source_uuid,
     usage_start, usage_end, node, namespace, cluster_id, cluster_alias,
     data_source, persistentvolumeclaim, pod_labels, volume_labels, all_labels,
     label_hash, custom_name, metric_type, cost_model_rate_type,
-    monthly_cost_type, calculated_cost, cost_category_id, rate_id
+    monthly_cost_type, calculated_cost, cost_category_id, rate_id,
+    metric, metered_quantity, rate_value
 )
 WITH cte_volume_count AS (
     SELECT usage_start,
@@ -53,7 +59,14 @@ SELECT uuid_generate_v4(),
         ELSE 0
     END,
     lids.cost_category_id,
-    {{rate_uuid}}
+    {{rate_uuid}},
+    {{metric}},
+    CASE
+        WHEN {{cost_type}} = 'PVC'
+            THEN 1::decimal / vc.pvc_count / {{amortized_denominator}}::decimal
+        ELSE 0
+    END,
+    {{monthly_rate}}::decimal
 FROM {{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS lids
 JOIN cte_volume_count AS vc
     ON lids.usage_start = vc.usage_start

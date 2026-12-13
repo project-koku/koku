@@ -1,4 +1,8 @@
 -- Phase 3: RTU INSERT
+-- Metering (COST-7529): `rate` is the monthly rate amortized per day. Each row
+-- also stores the rate's metric, the monthly rate as entered (rate_value) and the
+-- metered quantity: the VM's cores divided by the days in the month (core-months),
+-- so that calculated_cost = metered_quantity * rate_value.
 INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     uuid,
     cost_model_id,
@@ -20,7 +24,10 @@ INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     monthly_cost_type,
     calculated_cost,
     cost_category_id,
-    rate_id
+    rate_id,
+    metric,
+    metered_quantity,
+    rate_value
 )
 WITH
     vm_max_interval AS (
@@ -110,7 +117,10 @@ SELECT
     {{cost_type}} AS monthly_cost_type,
     max(vm_usage.vm_cpu_cores) * CAST({{rate}} as DECIMAL(33, 15)) AS calculated_cost,
     lids.cost_category_id,
-    {{rate_uuid}} AS rate_id
+    {{rate_uuid}} AS rate_id,
+    {{metric}} AS metric,
+    max(vm_usage.vm_cpu_cores) / CAST({{amortized_denominator}} AS DECIMAL(33, 15)) AS metered_quantity,
+    CAST({{monthly_rate}} AS DECIMAL(33, 15)) AS rate_value
 FROM
     {{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS lids
 JOIN

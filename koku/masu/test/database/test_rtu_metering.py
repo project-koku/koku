@@ -192,3 +192,75 @@ class MonthlyRatesToUsageMeteringTest(_MeteringFixture):
                 self.assertEqual(row.rate_value, monthly_rate)
                 self.assertAlmostEqual(row.metered_quantity, quantity, places=12)
                 self.assertAlmostEqual(row.calculated_cost, row.metered_quantity * row.rate_value, places=9)
+
+    def _add_summary_row(self, **fields):
+        with schema_context(self.schema):
+            base = OCPUsageLineItemDailySummary.objects.filter(report_period=self.report_period).first()
+        values = {
+            "uuid": uuid.uuid4(),
+            "report_period": self.report_period,
+            "cluster_id": base.cluster_id,
+            "source_uuid": self.ocp_provider_uuid,
+            "namespace": base.namespace,
+            "node": base.node,
+            "usage_start": DAY,
+            "usage_end": DAY,
+        }
+        values.update(fields)
+        with schema_context(self.schema):
+            return OCPUsageLineItemDailySummary.objects.create(**values)
+
+    def _run_monthly(self, cost_type, metric, monthly_rate):
+        with schema_context(self.schema):
+            OCPReportDBAccessor(self.schema).populate_monthly_cost_sql(
+                cost_type,
+                "Supplementary",
+                get_amortized_monthly_cost_model_rate(monthly_rate, DAY),
+                DAY,
+                DAY,
+                "cpu",
+                uuid.UUID(str(self.ocp_provider_uuid)),
+                cost_model_id=self.cost_model.uuid,
+                custom_name=metric,
+                use_rtu=True,
+                metric=metric,
+                monthly_rate=monthly_rate,
+            )
+            return list(
+                RatesToUsage.objects.filter(report_period_id=self.report_period.id, monthly_cost_type=cost_type)
+            )
+
+    def test_pvc_rows_meter_pvc_months(self):
+        """Each PVC meters 1 / PVCs in the namespace / days in month pvc-months."""
+        for pvc in ("metering-pvc-a", "metering-pvc-b"):
+            self._add_summary_row(
+                data_source="Storage",
+                persistentvolumeclaim=pvc,
+                persistentvolumeclaim_capacity_gigabyte_months=Decimal("1"),
+                volume_labels={},
+            )
+        # The namespace has three distinct PVCs: the pod row's metering-pvc and the two above.
+        rows = self._run_monthly("PVC", "pvc_cost_per_month", Decimal("90"))
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            with self.subTest(pvc=row.persistentvolumeclaim):
+                self.assertEqual(row.metric, "pvc_cost_per_month")
+                self.assertEqual(row.rate_value, Decimal("90"))
+                self.assertAlmostEqual(row.metered_quantity, Decimal("1") / Decimal("3") / Decimal("30"), places=12)
+                self.assertAlmostEqual(row.calculated_cost, row.metered_quantity * row.rate_value, places=9)
+
+    def test_vm_rows_meter_vm_months(self):
+        """Each VM and day meters 1 / days in month vm-months."""
+        self._add_summary_row(
+            data_source="Pod",
+            pod_labels={"vm_kubevirt_io_name": "metering-vm"},
+            all_labels={"vm_kubevirt_io_name": "metering-vm"},
+            pod_request_cpu_core_hours=Decimal("2"),
+        )
+        rows = self._run_monthly("OCP_VM", "vm_cost_per_month", Decimal("60"))
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row.metric, "vm_cost_per_month")
+        self.assertEqual(row.rate_value, Decimal("60"))
+        self.assertAlmostEqual(row.metered_quantity, Decimal("1") / Decimal("30"), places=12)
+        self.assertAlmostEqual(row.calculated_cost, row.metered_quantity * row.rate_value, places=9)
