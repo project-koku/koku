@@ -5,9 +5,10 @@
 [COST-4415](https://redhat.atlassian.net/browse/COST-4415) (breakdown per cloud service),
 [COST-8022](https://redhat.atlassian.net/browse/COST-8022) (AI Grid PoC, depends on COST-7529).
 **Status**: design agreed with product (Pau Garcia Quiles) on 2026-11-30. In progress on the branch
-(2026-12-07): migration `0358` adds the columns (M1); the usage-rate rows store `metric`,
-`metered_quantity` and `rate_value` (M2, `insert_usage_rates_to_usage.sql`, test
-`masu/test/database/test_rtu_metering.py`). Product answered units, capacity and zero rates on
+(2026-12-13): migration `0358` adds the columns (M1); every rate writer stores `metric`,
+`metered_quantity` and `rate_value`: usage rates (M2) and the monthly, tag, VM, GPU and project
+writers (M3), tested in `masu/test/database/test_rtu_metering.py` (each writer, and a whole cost
+model run with `ONPREM=True` and `False`). Product answered units, capacity and zero rates on
 2026-12-08 (see "Decisions"); tiered rates decided 2026-12-13; COST-4415 scope is still open.
 **Branch**: `mpovolny/rtu-hardening` (plan in `dev/rtu-hardening/rtu-race-map.md`, "COST-7529 metering").
 
@@ -92,8 +93,9 @@ partitioned parents the columns propagate to the partitions.
 | Monthly node, cluster, node-core | `sql/.../monthly_cost_cluster_and_node_rtu.sql` | the usage share times `1 / days_in_month` (node-, cluster-, core-months) |
 | Monthly PVC, PVC by tag | `sql/.../monthly_cost_persistentvolumeclaim*_rtu.sql` | `1 / pvc_count / days_in_month` pvc-months |
 | Monthly VM | `sql/.../monthly_cost_virtual_machine_rtu.sql` | vm-months per day |
-| Tag rates | `sql/.../*_tag_rates_rtu.sql`, `node_cost_by_tag_rtu.sql` | the tagged usage (`usage` column) in the metric's unit |
-| VM hourly, VM core, project, GPU | `trino_sql/` and `self_hosted_sql/` `hourly_*_rtu.sql`, `monthly_vm_core*_rtu.sql`, `monthly_project_tag_based_rtu.sql`, `monthly_cost_gpu_rtu.sql` (9 + 9, kept in sync) | `vm_interval_hours` (vm-hours), cores x hours (core-hours), core- / project- / gpu-months per day |
+| Tag usage rates | `sql/.../*_tag_rates_rtu.sql` (4) | the tagged usage (`usage` column) in the metric's unit |
+| Tag node, node-core, PVC | `sql/.../node_cost_by_tag_rtu.sql`, `monthly_cost_persistentvolumeclaim_by_tag_rtu.sql` | quantity and rate CASE statements built in Python next to the cost CASE, with the same conditions (`_build_node_tag_metering_case_statements`, `_build_volume_tag_metering_case_statements`): node- or core-months (allocated and unallocated), core-hours, pvc-months |
+| VM hourly, VM core, project, GPU | `trino_sql/` and `self_hosted_sql/` `hourly_*_rtu.sql`, `monthly_vm_core*_rtu.sql`, `monthly_project_tag_based_rtu.sql`, `monthly_cost_gpu_rtu.sql` (9 + 9, kept in sync) | `vm_interval_hours` (vm-hours), cores x hours (core-hours), cores / days (core-months), 1 / nodes in the namespace / days (project-months), GPU-days x MIG slice share / days or unused slice-hours / (hours in month x slices per GPU) (gpu-months). The GPU cost rounds rate / days to 9 places, so it matches the product to about 1e-9 |
 | Distribution (5 templates), markup | `distribute_cost/*_rtu.sql`, `insert_markup_rates_to_usage.sql` | NULL: they move or add cost; the source rows carry the metering |
 
 The aggregation to the daily summary sums costs only and is unchanged.
