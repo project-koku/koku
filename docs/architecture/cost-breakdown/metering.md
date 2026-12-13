@@ -174,6 +174,7 @@ the monthly unit" (metering layer), the capacity bullet in "OpenShift coverage",
    the first tier); tier handling was removed in 2020 (#1828). In production no cost model or price
    list has a rate with more than one tier, and the cost model history has them only from a 2019
    automated test suite; the UI edits only the first tier. Metering uses the rate that is charged.
+   Evidence, history and the production query: [tiered-rates.md](./tiered-rates.md).
 
 ## Open questions
 
