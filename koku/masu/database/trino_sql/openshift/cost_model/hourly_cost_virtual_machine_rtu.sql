@@ -1,4 +1,7 @@
 -- Phase 3: RTU INSERT — VM hourly costs, flat rate
+-- Metering (COST-7529): each row also stores the rate's metric, the hourly rate
+-- (rate_value) and the metered quantity in vm-hours: the VM's running hours that day,
+-- so that calculated_cost = metered_quantity * rate_value.
 INSERT INTO postgres.{{schema | sqlsafe}}.rates_to_usage (
     uuid,
     cost_model_id,
@@ -20,7 +23,10 @@ INSERT INTO postgres.{{schema | sqlsafe}}.rates_to_usage (
     monthly_cost_type,
     calculated_cost,
     cost_category_id,
-    rate_id
+    rate_id,
+    metric,
+    metered_quantity,
+    rate_value
 )
 SELECT uuid(),
     CAST({{cost_model_id}} AS uuid) AS cost_model_id,
@@ -42,7 +48,10 @@ SELECT uuid(),
     CAST(NULL AS varchar) AS monthly_cost_type,
     max(vmhrs.vm_interval_hours) * CAST({{hourly_rate}} as DECIMAL(33, 15)) AS calculated_cost,
     cost_category_id,
-    CAST({{rate_uuid}} AS uuid) AS rate_id
+    CAST({{rate_uuid}} AS uuid) AS rate_id,
+    {{metric}} AS metric,
+    CAST(max(vmhrs.vm_interval_hours) AS DECIMAL(33, 15)) AS metered_quantity,
+    CAST({{hourly_rate}} AS DECIMAL(33, 15)) AS rate_value
 FROM postgres.{{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS lids
 {%- if use_fractional_hours %}
 JOIN (

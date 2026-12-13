@@ -8,6 +8,7 @@ Runs the real RTU insert templates for one daily summary row. Every row must sat
 calculated_cost = metered_quantity * rate_value, with the quantity in the metric's unit and the
 rate as entered in the price list (per month for monthly rates).
 """
+import pkgutil
 import uuid
 from datetime import date
 from datetime import datetime
@@ -20,12 +21,14 @@ from cost_models.models import CostModel
 from cost_models.models import PriceList
 from cost_models.models import PriceListCostModelMap
 from cost_models.models import Rate
+from cost_models.sql_parameters import BaseCostModelParams
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.test import MasuTestCase
 from masu.util.ocp.common import get_amortized_monthly_cost_model_rate
 from reporting.provider.ocp.models import OCPUsageLineItemDailySummary
 from reporting.provider.ocp.models import OCPUsageReportPeriod
 from reporting.provider.ocp.models import RatesToUsage
+from reporting.provider.ocp.self_hosted_models import OCPVMUsageLineItem
 
 DAY = date(2026, 6, 1)
 
@@ -264,3 +267,103 @@ class MonthlyRatesToUsageMeteringTest(_MeteringFixture):
         self.assertEqual(row.rate_value, Decimal("60"))
         self.assertAlmostEqual(row.metered_quantity, Decimal("1") / Decimal("30"), places=12)
         self.assertAlmostEqual(row.calculated_cost, row.metered_quantity * row.rate_value, places=9)
+
+
+class VirtualMachineRatesToUsageMeteringTest(_MeteringFixture):
+    """The VM templates in self_hosted_sql/ (plain PostgreSQL) meter vm-hours, core-hours, core-months.
+
+    They run here against the PostgreSQL line item tables, the same path on-prem uses. Their
+    trino_sql/ twins carry the same expressions; the ephemeral check covers them.
+    """
+
+    VM = "metering-vm"
+    CORES = 4.0
+
+    def setUp(self):
+        super().setUp()
+        with schema_context(self.schema):
+            base = OCPUsageLineItemDailySummary.objects.filter(report_period=self.report_period).first()
+            OCPUsageLineItemDailySummary.objects.create(
+                uuid=uuid.uuid4(),
+                report_period=self.report_period,
+                cluster_id=base.cluster_id,
+                source_uuid=self.ocp_provider_uuid,
+                namespace=base.namespace,
+                node=base.node,
+                data_source="Pod",
+                usage_start=DAY,
+                usage_end=DAY,
+                pod_labels={"vm_kubevirt_io_name": self.VM},
+                all_labels={"vm_kubevirt_io_name": self.VM},
+                pod_usage_cpu_core_hours=Decimal("1"),
+                pod_request_cpu_core_hours=Decimal("2"),
+            )
+            # Two hourly intervals of one hour each: 2 hours of uptime, 4 requested cores.
+            for hour in (0, 1):
+                OCPVMUsageLineItem.objects.create(
+                    source=str(self.ocp_provider_uuid),
+                    year="2026",
+                    month="06",
+                    usage_start=DAY,
+                    interval_start=datetime(2026, 6, 1, hour, tzinfo=settings.UTC),
+                    node=base.node,
+                    namespace=base.namespace,
+                    vm_name=self.VM,
+                    vm_uptime_total_seconds=3600.0,
+                    vm_cpu_request_cores=self.CORES,
+                )
+
+    def _run(self, template, context):
+        params = BaseCostModelParams(
+            schema_name=self.schema,
+            start_date=DAY,
+            end_date=DAY,
+            source_uuid=self.ocp_provider_uuid,
+            report_period_id=self.report_period.id,
+        ).build_parameters(
+            context_params={
+                "rate_type": "Infrastructure",
+                "cost_model_id": self.cost_model.uuid,
+                "rate_uuid": None,
+                "custom_name": context["metric"],
+                "metric_type": "cpu",
+                **context,
+            }
+        )
+        sql = pkgutil.get_data("masu.database", f"self_hosted_sql/openshift/cost_model/{template}").decode("utf-8")
+        with schema_context(self.schema):
+            OCPReportDBAccessor(self.schema)._prepare_and_execute_raw_sql_query(
+                "rates_to_usage", sql, params, operation="INSERT"
+            )
+            return RatesToUsage.objects.get(report_period_id=self.report_period.id, metric=context["metric"])
+
+    def assertMetered(self, row, metric, rate, quantity):
+        self.assertEqual(row.metric, metric)
+        self.assertEqual(row.rate_value, rate)
+        self.assertAlmostEqual(row.metered_quantity, quantity, places=12)
+        self.assertAlmostEqual(row.calculated_cost, row.metered_quantity * row.rate_value, places=9)
+
+    def test_vm_hourly_rows_meter_vm_hours(self):
+        row = self._run(
+            "hourly_cost_virtual_machine_rtu.sql",
+            {"metric": "vm_cost_per_hour", "hourly_rate": Decimal("0.5"), "use_fractional_hours": True},
+        )
+        self.assertMetered(row, "vm_cost_per_hour", Decimal("0.5"), Decimal("2"))
+
+    def test_vm_core_hourly_rows_meter_core_hours(self):
+        row = self._run("hourly_vm_core_rtu.sql", {"metric": "vm_core_cost_per_hour", "hourly_rate": Decimal("0.07")})
+        self.assertMetered(row, "vm_core_cost_per_hour", Decimal("0.07"), Decimal("8"))
+
+    def test_vm_core_monthly_rows_meter_core_months(self):
+        monthly_rate = Decimal("30")
+        row = self._run(
+            "monthly_vm_core_rtu.sql",
+            {
+                "metric": "vm_core_cost_per_month",
+                "cost_type": "OCP_VM_CORE",
+                "rate": get_amortized_monthly_cost_model_rate(monthly_rate, DAY),
+                "monthly_rate": monthly_rate,
+                "amortized_denominator": 30,
+            },
+        )
+        self.assertMetered(row, "vm_core_cost_per_month", monthly_rate, Decimal("4") / Decimal("30"))

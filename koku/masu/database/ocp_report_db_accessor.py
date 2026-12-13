@@ -1438,6 +1438,7 @@ AND (month = {{month_no_zero}} OR month = {{month}})
                 "rate_uuid": rate_info.get("rate_uuid"),
                 "custom_name": rate_info.get("custom_name", metric_name),
                 "metric_type": self._get_routing_metric_type(metric_name=metric_name),
+                "metric": metric_name,  # metering (COST-7529)
             }
             if metric_params := metadata.get("metric_params"):
                 context_params.update(metric_params)
