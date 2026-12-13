@@ -7,7 +7,7 @@
 **Status**: design agreed with product (Pau Garcia Quiles) on 2026-11-30. In progress on the branch
 (2026-12-13): migration `0358` adds the columns (M1); every rate writer stores `metric`,
 `metered_quantity` and `rate_value`: usage rates (M2) and the monthly, tag, VM, GPU and project
-writers (M3), tested in `masu/test/database/test_rtu_metering.py` (each writer, and a whole cost
+writers (M3), and rates of 0 write rows on the RTU path (M4), tested in `masu/test/database/test_rtu_metering.py` (each writer, and a whole cost
 model run with `ONPREM=True` and `False`). Product answered units, capacity and zero rates on
 2026-12-08 (see "Decisions"); tiered rates decided 2026-12-13; COST-4415 scope is still open.
 **Branch**: `mpovolny/rtu-hardening` (plan in `dev/rtu-hardening/rtu-race-map.md`, "COST-7529 metering").
@@ -106,9 +106,16 @@ On the RTU path a rate of 0 produces rows with `metered_quantity`, `rate_value =
 `calculated_cost = 0`:
 
 - drop the `!= 0` filter and the `if not rate` / `if rate is None` early returns **on the RTU path
-  only** (the legacy path writes the daily summary directly and stays as it is);
-- the distribution templates skip rows with `calculated_cost = 0` when they read sources, so zero
-  rows do not multiply into zero distributed rows;
+  only** (the legacy path writes the daily summary directly and stays as it is). Implemented
+  2026-12-13: `insert_usage_rates_to_usage.sql` keeps rates of 0; `_update_monthly_cost` applies a
+  monthly rate of 0 when no nonzero rate exists for the metric (a nonzero rate still wins,
+  Infrastructure first); an explicit tag default of 0 is metered, which needs `has_default` on the
+  tag defaults because their `default_value` is 0 also when no default is set;
+- the daily summary aggregation (`aggregate_rates_to_daily_summary.sql`) skips rows with
+  `rate_value = 0`, so the daily summary has the same rows and costs with or without zero rates.
+  Distribution needed no change: its templates already drop zero results (`total_rate_cost > 0`,
+  `!= 0` on the inserted cost). `ZeroRateWholeRunTest` runs a cost model with and without two zero
+  rates, distribution included, and compares the daily summary and the distributed rows;
 - no separate "metering only" mode: multiplying by zero costs nothing measurable next to the
   insert itself. If sizing (work map S8) shows otherwise, revisit.
 
