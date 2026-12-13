@@ -1323,6 +1323,7 @@ AND (month = {{month_no_zero}} OR month = {{month}})
         rate_uuid=None,
         custom_name=None,
         use_rtu: bool = False,
+        metric=None,
     ):
         """
         Update or insert daily summary line item for node cost.
@@ -1387,6 +1388,14 @@ AND (month = {{month_no_zero}} OR month = {{month}})
             sql_params["unallocated_cost_model_cpu_cost"] = unallocated_cpu_case
             sql_params["unallocated_cost_model_memory_cost"] = unallocated_memory_case
             sql_params["unallocated_cost_model_volume_cost"] = unallocated_volume_case
+
+        # Metering (COST-7529): quantity and rate CASEs matching the cost CASEs (RTU templates only).
+        no_metering = ("NULL::decimal as cost_model_quantity", "NULL::decimal as cost_model_rate")
+        sql_params["metric"] = metric
+        sql_params["cost_model_quantity"], sql_params["cost_model_rate"] = case_dict.get("metering") or no_metering
+        (sql_params["unallocated_cost_model_quantity"], sql_params["unallocated_cost_model_rate"],) = (
+            case_dict.get("unallocated_metering") or no_metering
+        )
 
         LOG.info(log_json(msg="populating tag costs", context=ctx))
         self._prepare_and_execute_raw_sql_query(table_name, sql, sql_params, operation="INSERT")

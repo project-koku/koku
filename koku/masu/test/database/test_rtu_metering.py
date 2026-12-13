@@ -23,6 +23,7 @@ from cost_models.models import PriceListCostModelMap
 from cost_models.models import Rate
 from cost_models.sql_parameters import BaseCostModelParams
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
+from masu.processor.ocp.ocp_cost_model_cost_updater import OCPCostModelCostUpdater
 from masu.test import MasuTestCase
 from masu.util.ocp.common import get_amortized_monthly_cost_model_rate
 from reporting.provider.ocp.models import OCPUsageLineItemDailySummary
@@ -367,3 +368,174 @@ class VirtualMachineRatesToUsageMeteringTest(_MeteringFixture):
             },
         )
         self.assertMetered(row, "vm_core_cost_per_month", monthly_rate, Decimal("4") / Decimal("30"))
+
+
+class TagRatesToUsageMeteringTest(_MeteringFixture):
+    """Tag-based rates: usage rates per tag value and by default, monthly node and PVC rates."""
+
+    def setUp(self):
+        super().setUp()
+        copied = (
+            "cluster_id",
+            "source_uuid",
+            "namespace",
+            "node",
+            "resource_id",
+            "pod_usage_cpu_core_hours",
+            "pod_request_cpu_core_hours",
+            "pod_effective_usage_cpu_core_hours",
+            "pod_usage_memory_gigabyte_hours",
+            "pod_request_memory_gigabyte_hours",
+            "pod_effective_usage_memory_gigabyte_hours",
+            "node_capacity_cpu_cores",
+            "node_capacity_cpu_core_hours",
+            "node_capacity_memory_gigabytes",
+            "node_capacity_memory_gigabyte_hours",
+            "cluster_capacity_cpu_core_hours",
+            "cluster_capacity_memory_gigabyte_hours",
+        )
+        with schema_context(self.schema):
+            base = OCPUsageLineItemDailySummary.objects.filter(report_period=self.report_period).first()
+            self.cluster_id = base.cluster_id
+            common = {field: getattr(base, field) for field in copied}
+            for app in ("web", "db"):
+                OCPUsageLineItemDailySummary.objects.create(
+                    uuid=uuid.uuid4(),
+                    report_period=self.report_period,
+                    data_source="Pod",
+                    usage_start=DAY,
+                    usage_end=DAY,
+                    pod_labels={"app": app},
+                    all_labels={"app": app},
+                    **common,
+                )
+            OCPUsageLineItemDailySummary.objects.create(
+                uuid=uuid.uuid4(),
+                report_period=self.report_period,
+                cluster_id=base.cluster_id,
+                source_uuid=base.source_uuid,
+                namespace=base.namespace,
+                node=base.node,
+                data_source="Storage",
+                usage_start=DAY,
+                usage_end=DAY,
+                persistentvolumeclaim="metering-tagged-pvc",
+                persistentvolume="metering-tagged-pv",
+                volume_labels={"app": "web"},
+                persistentvolumeclaim_capacity_gigabyte_months=Decimal("1"),
+            )
+        self.updater = OCPCostModelCostUpdater(schema=self.schema, provider=self.ocp_provider)
+        self.updater._distribution = "cpu"
+
+    def _rows(self, **filters):
+        with schema_context(self.schema):
+            return list(RatesToUsage.objects.filter(report_period_id=self.report_period.id, **filters))
+
+    def assertInvariant(self, rows, metric):
+        self.assertTrue(rows)
+        for row in rows:
+            with self.subTest(row=row.uuid):
+                self.assertEqual(row.metric, metric)
+                if row.calculated_cost is None:
+                    # A tag value without a rate and no default rate: the cost CASE has no ELSE.
+                    self.assertIsNone(row.metered_quantity)
+                    self.assertIsNone(row.rate_value)
+                    continue
+                self.assertIsNotNone(row.metered_quantity)
+                self.assertIsNotNone(row.rate_value)
+                self.assertAlmostEqual(row.calculated_cost, row.metered_quantity * row.rate_value, places=9)
+
+    def _usage_kwargs(self):
+        return {
+            "start_date": DAY,
+            "end_date": DAY,
+            "cluster_id": self.cluster_id,
+            "cost_model_id": self.cost_model.uuid,
+            "source_uuid": self.ocp_provider_uuid,
+            "report_period_id": self.report_period.id,
+            "use_rtu": True,
+        }
+
+    def test_tag_usage_rows_meter_usage(self):
+        metric = "cpu_core_usage_per_hour"
+        with schema_context(self.schema):
+            OCPReportDBAccessor(self.schema).populate_tag_usage_costs(
+                {metric: {"app": {"web": Decimal("0.5")}}}, {}, **self._usage_kwargs()
+            )
+        rows = self._rows(monthly_cost_type="Tag")
+        self.assertInvariant(rows, metric)
+        self.assertEqual([(row.metered_quantity, row.rate_value) for row in rows], [(Decimal("4"), Decimal("0.5"))])
+
+    def test_default_tag_usage_rows_meter_usage(self):
+        metric = "cpu_core_usage_per_hour"
+        with schema_context(self.schema):
+            OCPReportDBAccessor(self.schema).populate_tag_usage_default_costs(
+                {},
+                {metric: {"app": {"default_value": Decimal("0.2"), "defined_keys": ["web"]}}},
+                **self._usage_kwargs(),
+            )
+        rows = self._rows(monthly_cost_type="Tag")
+        self.assertInvariant(rows, metric)
+        self.assertEqual([row.pod_labels for row in rows], [{"app": "db"}])
+        self.assertEqual(rows[0].metered_quantity, Decimal("4"))
+        self.assertEqual(rows[0].rate_value, Decimal("0.2"))
+
+    def _run_tag_cost(self, resource_type, metric, rates, default_rates, case_statements=None):
+        statements = case_statements or self.updater._get_all_monthly_tag_based_case_statements(
+            resource_type, rates, default_rates, DAY
+        )
+        with schema_context(self.schema):
+            OCPReportDBAccessor(self.schema).populate_tag_cost_sql(
+                resource_type,
+                "Infrastructure",
+                "app",
+                statements["app"],
+                DAY,
+                DAY,
+                "cpu",
+                uuid.UUID(str(self.ocp_provider_uuid)),
+                cost_model_id=self.cost_model.uuid,
+                custom_name=metric,
+                use_rtu=True,
+                metric=metric,
+            )
+
+    def test_node_tag_rows_meter_node_months(self):
+        metric = "node_cost_per_month"
+        self._run_tag_cost(
+            "Node", metric, {"app": {"web": Decimal("300")}}, {"app": {"default_value": Decimal("150")}}
+        )
+        rows = self._rows(monthly_cost_type="Node")
+        self.assertInvariant(rows, metric)
+        allocated = {row.pod_labels["app"]: row for row in rows if row.namespace == "metering-ns"}
+        self.assertEqual(allocated["web"].rate_value, Decimal("300"))
+        self.assertEqual(allocated["db"].rate_value, Decimal("150"))
+        self.assertAlmostEqual(allocated["web"].metered_quantity, Decimal(3) / 192 / 30, places=12)
+        # The node's unused capacity is metered on the unallocated rows: (192 - 3) / 192 of a node-month.
+        unallocated = [row for row in rows if row.namespace != "metering-ns"]
+        self.assertEqual(len(unallocated), 2)
+        for row in unallocated:
+            self.assertAlmostEqual(row.metered_quantity, Decimal(189) / 192 / 30, places=12)
+
+    def test_node_core_hour_tag_rows_meter_core_hours(self):
+        metric = "node_core_cost_per_hour"
+        statements = self.updater._get_all_node_hour_tag_based_case_statements(
+            {"app": {"web": Decimal("0.19")}}, {}, DAY
+        )
+        self._run_tag_cost("Node_Core_Hour", metric, None, None, case_statements=statements)
+        rows = self._rows(monthly_cost_type="Node_Core_Hour")
+        self.assertInvariant(rows, metric)
+        # Without a default rate, the app=db pod gets NULL labels and a NULL cost (no ELSE in either CASE).
+        allocated = {(row.pod_labels or {}).get("app"): row for row in rows if row.namespace == "metering-ns"}
+        self.assertEqual(allocated["web"].metered_quantity, Decimal("3"))
+        self.assertEqual(allocated["web"].rate_value, Decimal("0.19"))
+        self.assertIsNone(allocated[None].calculated_cost)
+
+    def test_pvc_tag_rows_meter_pvc_months(self):
+        metric = "pvc_cost_per_month"
+        self._run_tag_cost("PVC", metric, {"app": {"web": Decimal("90")}}, {})
+        rows = self._rows(monthly_cost_type="PVC")
+        self.assertInvariant(rows, metric)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].rate_value, Decimal("90"))
+        self.assertAlmostEqual(rows[0].metered_quantity, Decimal(1) / 30, places=12)

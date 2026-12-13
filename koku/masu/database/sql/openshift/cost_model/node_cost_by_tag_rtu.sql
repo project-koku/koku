@@ -13,6 +13,12 @@
 --   unallocated_cost_model_memory_cost (optional),
 --   unallocated_cost_model_volume_cost (optional),
 --   cost_model_id, rate_uuid, custom_name
+--
+-- Metering (COST-7529): cost_model_quantity / cost_model_rate (and their
+-- unallocated_ variants) are CASE statements built in Python next to the cost
+-- CASE, with the same conditions: the quantity in the rate's unit and the rate
+-- as entered, so that calculated_cost = metered_quantity * rate_value. metric
+-- is the rate's metric.
 
 DELETE FROM {{schema | sqlsafe}}.rates_to_usage AS rtu
 WHERE rtu.usage_start >= {{start_date}}::date
@@ -61,6 +67,8 @@ CREATE TEMPORARY TABLE label_filtered_daily_summary AS (
     {{cost_model_cpu_cost | sqlsafe}},
     {{cost_model_memory_cost | sqlsafe}},
     {{cost_model_volume_cost | sqlsafe}},
+    {{cost_model_quantity | sqlsafe}},
+    {{cost_model_rate | sqlsafe}},
     {{cost_type}} as monthly_cost_type,
     lids.cost_category_id
 FROM {{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS lids
@@ -89,7 +97,8 @@ INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     usage_start, usage_end, node, namespace, cluster_id, cluster_alias,
     data_source, persistentvolumeclaim, pod_labels, volume_labels, all_labels,
     label_hash, custom_name, metric_type, cost_model_rate_type,
-    monthly_cost_type, calculated_cost, cost_category_id, rate_id
+    monthly_cost_type, calculated_cost, cost_category_id, rate_id,
+    metric, metered_quantity, rate_value
 )
 SELECT uuid_generate_v4(),
     {{cost_model_id}},
@@ -113,7 +122,10 @@ SELECT uuid_generate_v4(),
     monthly_cost_type,
     CASE WHEN {{distribution}} = 'cpu' THEN cost_model_cpu_cost ELSE cost_model_memory_cost END,
     cost_category_id,
-    {{rate_uuid}}
+    {{rate_uuid}},
+    {{metric}},
+    cost_model_quantity,
+    cost_model_rate
 FROM label_filtered_daily_summary AS lids
 ;
 
@@ -123,7 +135,8 @@ INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     usage_start, usage_end, node, namespace, cluster_id, cluster_alias,
     data_source, persistentvolumeclaim, pod_labels, volume_labels, all_labels,
     label_hash, custom_name, metric_type, cost_model_rate_type,
-    monthly_cost_type, calculated_cost, cost_category_id, rate_id
+    monthly_cost_type, calculated_cost, cost_category_id, rate_id,
+    metric, metered_quantity, rate_value
 )
 WITH cte_unallocated AS (
     SELECT uuid_generate_v4() as uuid,
@@ -146,6 +159,8 @@ WITH cte_unallocated AS (
         {{unallocated_cost_model_cpu_cost | sqlsafe}},
         {{unallocated_cost_model_memory_cost | sqlsafe}},
         {{unallocated_cost_model_volume_cost | sqlsafe}},
+        {{unallocated_cost_model_quantity | sqlsafe}},
+        {{unallocated_cost_model_rate | sqlsafe}},
         {{cost_type}} as monthly_cost_type
     FROM label_filtered_daily_summary AS lids
     LEFT JOIN {{schema | sqlsafe}}.reporting_ocp_nodes as nodes
@@ -175,7 +190,10 @@ SELECT uuid,
     monthly_cost_type,
     CASE WHEN {{distribution}} = 'cpu' THEN cast(cost_model_cpu_cost as decimal) ELSE cast(cost_model_memory_cost as decimal) END,
     cat_ns.cost_category_id,
-    {{rate_uuid}}
+    {{rate_uuid}},
+    {{metric}},
+    cast(cost_model_quantity as decimal),
+    cast(cost_model_rate as decimal)
 FROM cte_unallocated AS uc
 LEFT JOIN {{schema | sqlsafe}}.reporting_ocp_cost_category_namespace AS cat_ns
     ON uc.namespace LIKE cat_ns.namespace

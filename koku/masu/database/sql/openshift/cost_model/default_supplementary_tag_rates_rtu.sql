@@ -8,13 +8,18 @@
 --   schema, start_date, end_date, cluster_id, rate, usage_type, metric,
 --   tag_key, k_v_pair (list of defined pairs to exclude), labels_field,
 --   cost_model_id, rate_uuid, custom_name, source_uuid, report_period_id
+--
+-- Metering (COST-7529): each row also stores the metric, the tagged usage in the
+-- metric's unit (metered_quantity) and the rate (rate_value), so that
+-- calculated_cost = metered_quantity * rate_value.
 
 INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     uuid, cost_model_id, report_period_id, source_uuid,
     usage_start, usage_end, node, namespace, cluster_id, cluster_alias,
     data_source, persistentvolumeclaim, pod_labels, volume_labels, all_labels,
     label_hash, custom_name, metric_type, cost_model_rate_type,
-    monthly_cost_type, calculated_cost, cost_category_id, rate_id
+    monthly_cost_type, calculated_cost, cost_category_id, rate_id,
+    metric, metered_quantity, rate_value
 )
 SELECT uuid_generate_v4(),
     {{cost_model_id}},
@@ -40,7 +45,10 @@ SELECT uuid_generate_v4(),
     'Tag',
     coalesce({{rate}}::numeric * usage, 0.0),
     cost_category_id,
-    {{rate_uuid}}
+    {{rate_uuid}},
+    {{metric}},
+    coalesce(usage, 0.0),
+    {{rate}}::numeric
 FROM (
     SELECT lids.report_period_id,
         lids.cluster_id,

@@ -12,6 +12,7 @@ from django_tenants.utils import schema_context
 
 from api.common import log_json
 from api.metrics import constants as metric_constants
+from api.utils import DateHelper
 from koku.pg_partition import PartitionHandlerMixin
 from masu.database.cost_model_db_accessor import CostModelDBAccessor
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
@@ -88,17 +89,13 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
         with schema_context(self._schema):
             self._handle_partitions(self._schema, ["rates_to_usage"], start_date, end_date)
 
-    def _build_node_tag_cost_case_statements(  # noqa: C901
-        self,
-        rate_dict,
-        start_date,
-        default_rate_dict={},
-        unallocated=False,
-        node_core="",
-        amortized=True,
-    ):
-        """Given a tag key, value, and rate return a CASE SQL statement for tag based monthly SQL."""
-        case_dict = {}
+    @staticmethod
+    def _node_tag_distribution_terms(unallocated=False, node_core=""):
+        """Return the (cpu, memory) SQL terms a tag-based node rate is multiplied by.
+
+        For monthly rates this is the share of the node (times its cores for core-months); for the
+        node core hourly rate it is core-hours.
+        """
         cpu_distribution_term = """
             sum(pod_effective_usage_cpu_core_hours)
                 / max(node_capacity_cpu_core_hours)
@@ -125,6 +122,72 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
         elif node_core == metric_constants.OCP_NODE_CORE_HOUR and not unallocated:
             cpu_distribution_term = "sum(pod_effective_usage_cpu_core_hours)"
             memory_distribution_term = "sum(pod_effective_usage_cpu_core_hours)"
+        return cpu_distribution_term, memory_distribution_term
+
+    def _build_node_tag_metering_case_statements(
+        self, rate_dict, start_date, default_rate_dict={}, unallocated=False, node_core="", amortized=True
+    ):
+        """Return {tag_key: (quantity CASE, rate CASE)} matching _build_node_tag_cost_case_statements.
+
+        Metering (COST-7529): the quantity is the distribution term in the rate's unit (divided by the
+        days in the month for monthly rates) and the rate is the price list's rate as entered, so the
+        cost CASE equals quantity times rate for every row.
+        """
+        cpu_term, memory_term = self._node_tag_distribution_terms(unallocated, node_core)
+        term = cpu_term if self._distribution == metric_constants.CPU else memory_term
+        quantity = f"({term}) / {DateHelper().days_in_month(start_date)}::decimal" if amortized else f"({term})"
+        metering = {}
+        for tag_key, tag_value_rates in rate_dict.items():
+            quantity_list, rate_list = ["CASE"], ["CASE"]
+            for tag_value, rate_value in tag_value_rates.items():
+                label_condition = f"pod_labels->>'{tag_key}'='{tag_value}'"
+                if unallocated is True:
+                    label_condition = f'pod_labels = \'{{"{tag_key}": "{tag_value}"}}\''
+                quantity_list.append(f"WHEN {label_condition} THEN {quantity}")
+                rate_list.append(f"WHEN {label_condition} THEN {rate_value}::decimal")
+            if default_rate_dict:
+                rate_value = default_rate_dict.get(tag_key, {}).get("default_value", 0)
+                quantity_list.append(f"ELSE {quantity}")
+                rate_list.append(f"ELSE {rate_value}::decimal")
+            quantity_list.append("END as cost_model_quantity")
+            rate_list.append("END as cost_model_rate")
+            metering[tag_key] = ("\n".join(quantity_list), "\n".join(rate_list))
+        return metering
+
+    def _build_volume_tag_metering_case_statements(self, rate_dict, start_date, default_rate_dict={}):
+        """Return {tag_key: (quantity CASE, rate CASE)} matching _build_volume_tag_cost_case_statements.
+
+        Each PVC meters 1 / PVCs in the namespace / days in month pvc-months (COST-7529).
+        """
+        quantity = f"1::decimal / vc.pvc_count / {DateHelper().days_in_month(start_date)}::decimal"
+        metering = {}
+        for tag_key, tag_value_rates in rate_dict.items():
+            quantity_list, rate_list = ["CASE"], ["CASE"]
+            for tag_value, rate_value in tag_value_rates.items():
+                label_condition = f"volume_labels->>'{tag_key}'='{tag_value}'"
+                quantity_list.append(f"WHEN {label_condition} THEN {quantity}")
+                rate_list.append(f"WHEN {label_condition} THEN {rate_value}::decimal")
+            if default_rate_dict:
+                rate_value = default_rate_dict.get(tag_key, {}).get("default_value", 0)
+                quantity_list.append(f"ELSE {quantity}")
+                rate_list.append(f"ELSE {rate_value}::decimal")
+            quantity_list.append("END as cost_model_quantity")
+            rate_list.append("END as cost_model_rate")
+            metering[tag_key] = ("\n".join(quantity_list), "\n".join(rate_list))
+        return metering
+
+    def _build_node_tag_cost_case_statements(  # noqa: C901
+        self,
+        rate_dict,
+        start_date,
+        default_rate_dict={},
+        unallocated=False,
+        node_core="",
+        amortized=True,
+    ):
+        """Given a tag key, value, and rate return a CASE SQL statement for tag based monthly SQL."""
+        case_dict = {}
+        cpu_distribution_term, memory_distribution_term = self._node_tag_distribution_terms(unallocated, node_core)
 
         for tag_key, tag_value_rates in rate_dict.items():
             cpu_statement_list = ["CASE"]
@@ -263,10 +326,18 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
                 node_core=node_core,
                 amortized=True,
             )
+            metering = self._build_node_tag_metering_case_statements(
+                rates, start_date, default_rates, node_core=node_core, amortized=True
+            )
+            unallocated_metering = self._build_node_tag_metering_case_statements(
+                rates, start_date, default_rates, unallocated=True, node_core=node_core, amortized=True
+            )
         elif openshift_resource_type == "PVC":
             cost_case_statements = self._build_volume_tag_cost_case_statements(rates, start_date, default_rates)
             # No unallocated cost for volumes
             unallocated_cost_case_statements = {}
+            metering = self._build_volume_tag_metering_case_statements(rates, start_date, default_rates)
+            unallocated_metering = {}
             labels_case_statement = self._build_labels_case_statement(
                 rates, "volume_labels", default_rate=default_rates
             )
@@ -276,6 +347,8 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
                 "cost": cost_case_statements.get(tag_key, {}),
                 "unallocated": unallocated_cost_case_statements.get(tag_key, {}),
                 "labels": labels_case_statement.get(tag_key, {}),
+                "metering": metering.get(tag_key),
+                "unallocated_metering": unallocated_metering.get(tag_key),
             }
         return combined_case_statements
 
@@ -288,11 +361,24 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
             node_core=metric_constants.OCP_NODE_CORE_HOUR,
             amortized=False,
         )
+        metering = self._build_node_tag_metering_case_statements(
+            rates, start_date, default_rates, node_core=metric_constants.OCP_NODE_CORE_HOUR, amortized=False
+        )
+        unallocated_metering = self._build_node_tag_metering_case_statements(
+            rates,
+            start_date,
+            default_rates,
+            unallocated=True,
+            node_core=metric_constants.OCP_NODE_CORE_HOUR,
+            amortized=False,
+        )
         return {
             tag_key: {
                 "cost": cost_case_statements.get(tag_key, {}),
                 "unallocated": unallocated_cost_case_statements.get(tag_key, {}),
                 "labels": labels_case_statement.get(tag_key, {}),
+                "metering": metering.get(tag_key),
+                "unallocated_metering": unallocated_metering.get(tag_key),
             }
             for tag_key in cost_case_statements
         }
@@ -410,6 +496,7 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
                             rate_uuid=rate_info.get("rate_uuid"),
                             custom_name=rate_info.get("custom_name"),
                             use_rtu=use_rtu,
+                            metric=monthly_cost_metric,
                         )
 
     def _update_node_hour_tag_based_cost(self, start_date, end_date, use_rtu: bool = False):
@@ -465,6 +552,7 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
                         rate_uuid=rate_info.get("rate_uuid"),
                         custom_name=rate_info.get("custom_name"),
                         use_rtu=use_rtu,
+                        metric=metric_constants.OCP_NODE_CORE_HOUR,
                     )
 
     def _update_usage_costs(self, start_date, end_date):

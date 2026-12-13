@@ -9,6 +9,12 @@
 --   rate_type, cost_type, tag_key, labels,
 --   cost_model_cpu_cost, cost_model_memory_cost, cost_model_volume_cost,
 --   cost_model_id, rate_uuid, custom_name
+--
+-- Metering (COST-7529): cost_model_quantity / cost_model_rate (and their
+-- unallocated_ variants) are CASE statements built in Python next to the cost
+-- CASE, with the same conditions: the quantity in the rate's unit and the rate
+-- as entered, so that calculated_cost = metered_quantity * rate_value. metric
+-- is the rate's metric.
 
 DELETE FROM {{schema | sqlsafe}}.rates_to_usage AS rtu
 WHERE rtu.usage_start >= {{start_date}}::date
@@ -25,7 +31,8 @@ INSERT INTO {{schema | sqlsafe}}.rates_to_usage (
     usage_start, usage_end, node, namespace, cluster_id, cluster_alias,
     data_source, persistentvolumeclaim, pod_labels, volume_labels, all_labels,
     label_hash, custom_name, metric_type, cost_model_rate_type,
-    monthly_cost_type, calculated_cost, cost_category_id, rate_id
+    monthly_cost_type, calculated_cost, cost_category_id, rate_id,
+    metric, metered_quantity, rate_value
 )
 WITH cte_volume_count AS (
     SELECT usage_start,
@@ -61,6 +68,8 @@ cte_filtered_data AS (
         {{cost_model_cpu_cost | sqlsafe}},
         {{cost_model_memory_cost | sqlsafe}},
         {{cost_model_volume_cost | sqlsafe}},
+        {{cost_model_quantity | sqlsafe}},
+        {{cost_model_rate | sqlsafe}},
         {{cost_type}} as monthly_cost_type,
         lids.cost_category_id
     FROM {{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS lids
@@ -106,6 +115,9 @@ SELECT uuid,
     monthly_cost_type,
     cost_model_volume_cost,
     cost_category_id,
-    {{rate_uuid}}
+    {{rate_uuid}},
+    {{metric}},
+    cost_model_quantity,
+    cost_model_rate
 FROM cte_filtered_data
 ;
