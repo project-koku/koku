@@ -34,7 +34,8 @@ INSERT INTO {{schema | sqlsafe}}.reporting_ocp_cost_breakdown_p (
     id, usage_start, usage_end, source_uuid, cluster_id, cluster_alias,
     namespace, node, cost_category_id, custom_name, metric_type,
     cost_model_rate_type, cost_value, distributed_cost, raw_currency,
-    path, depth, parent_path, top_category, breakdown_category
+    path, depth, parent_path, top_category, breakdown_category,
+    metric, metered_quantity, rate_value
 )
 SELECT
     uuid_generate_v4(),
@@ -67,7 +68,13 @@ SELECT
                        ELSE 'usage_cost'
                   END,
     'project',
-    CASE WHEN r.metric_type = 'markup' THEN 'markup' ELSE 'usage_cost' END
+    CASE WHEN r.metric_type = 'markup' THEN 'markup' ELSE 'usage_cost' END,
+    -- Metering (COST-7529): a leaf is one rate, so one metric. Its rows may still carry several
+    -- rates (a tag rate's values): rate_value is set only when they share one.
+    MAX(r.metric),
+    SUM(r.metered_quantity),
+    CASE WHEN COUNT(r.rate_value) = COUNT(*) AND MIN(r.rate_value) = MAX(r.rate_value)
+         THEN MAX(r.rate_value) END
 FROM {{schema | sqlsafe}}.rates_to_usage r
 LEFT JOIN {{schema | sqlsafe}}.reporting_ocp_cost_category cc
     ON r.cost_category_id = cc.id
@@ -94,7 +101,8 @@ WHERE r.usage_start >= {{start_date}}::date
     AND ds.usage_start IS NULL
 GROUP BY r.usage_start, r.source_uuid, r.cluster_id,
          r.namespace, r.node, r.custom_name, r.metric_type, r.cost_model_rate_type
-HAVING SUM(r.calculated_cost) != 0
+-- Leaves with a cost, and leaves of rates of 0 that metered something (COST-7529).
+HAVING SUM(r.calculated_cost) != 0 OR COALESCE(SUM(r.metered_quantity), 0) != 0
 ;
 
 -- Step 2: Depth 5 -- overhead per-rate distribution leaves

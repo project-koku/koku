@@ -14,6 +14,7 @@ from django.db.models import F
 from django.db.models import Func
 from django.db.models import IntegerField
 from django.db.models import Max
+from django.db.models import Min
 from django.db.models import Q
 from django.db.models import Sum
 from django.db.models import TextField
@@ -26,6 +27,7 @@ from django.db.models.functions import Greatest
 from django.db.models.functions import JSONObject
 from django.db.models.functions import Round
 from django.db.models.functions.comparison import NullIf
+from django.db.models.lookups import Exact
 
 from api.models import Provider
 from api.report.provider_map import ProviderMap
@@ -238,6 +240,8 @@ class OCPProviderMap(ProviderMap):
     def __init__(self, provider, report_type, schema_name):
         """Constructor."""
         self._schema_name = schema_name
+        # A cost breakdown leaf's rate in the requested currency, like its costs (COST-7529).
+        converted_rate = F("rate_value") * Coalesce("exchange_rate", Value(1, output_field=DecimalField()))
         self._mapping = [
             {
                 "provider": Provider.PROVIDER_OCP,
@@ -1347,6 +1351,20 @@ class OCPProviderMap(ProviderMap):
                             "distributed_cost": Sum(
                                 F("distributed_cost")
                                 * Coalesce("exchange_rate", Value(1, output_field=DecimalField()))
+                            ),
+                            # Metering (COST-7529), on per-rate leaves only; NULL on inner nodes (mixed
+                            # units). Aggregated for the same reason as the costs. The rate is set when
+                            # every row of the bucket has the same one (a rate changed mid-month: NULL).
+                            "metric": Max("metric"),
+                            "metered_quantity": Sum("metered_quantity"),
+                            "rate_value": Case(
+                                When(
+                                    Exact(Min(converted_rate), Max(converted_rate))
+                                    & Exact(Count("rate_value"), Count("*")),
+                                    then=Max(converted_rate),
+                                ),
+                                default=None,
+                                output_field=DecimalField(),
                             ),
                         },
                         "group_by_options": ["cluster", "project", "node"],

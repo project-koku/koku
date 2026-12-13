@@ -186,6 +186,9 @@ def _assert_cost_conservation(node):
 | BD-33 | Multi-currency breakdown respects rate currency | `raw_currency` is used internally (exchange-rate join / `cost_units_key`) and is **not** returned as a per-row field by `CostBreakdownFlatItemSerializer`; assert instead that `?currency=<code>` changes the reported `cost_value`/`distributed_cost` totals by the expected exchange rate |
 | BD-34 | GPU metrics appear when GPU rates are in cost model | Leaf with GPU metric_type exists |
 | BD-35 | `exclude[project]` + `exclude[node]` work | Excluded values absent from results |
+| BD-36 | Project leaves carry metering (COST-7529) | Every depth-4 `usage_cost` leaf has `metric`, `unit` (the metric's unit, e.g. `core-hours`), `metered_quantity` and `rate_value`; `cost_value` == `metered_quantity` × `rate_value` within rounding when `rate_value` is set; inner nodes (depth 1–3), overhead and markup leaves have all four null |
+| BD-37 | A rate of 0 is listed as a meter (COST-7529) | Add a rate of 0 to the cost model and recalculate: its leaves exist with `cost_value` 0, `rate_value` 0 and a nonzero `metered_quantity`; totals (`meta.total`, root) are unchanged |
+| BD-38 | Metering with currency and changed rates (COST-7529) | With `?currency=<code>`, `rate_value` changes by the exchange rate and `metered_quantity` does not; with a monthly resolution across a rate change, the leaf's `rate_value` is null and `metered_quantity` is the period's sum |
 
 ---
 

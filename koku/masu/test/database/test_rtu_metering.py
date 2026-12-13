@@ -11,6 +11,7 @@ rate as entered in the price list (per month for monthly rates).
 import pkgutil
 import uuid
 from collections import Counter
+from collections import defaultdict
 from datetime import date
 from datetime import datetime
 from decimal import Decimal
@@ -30,6 +31,7 @@ from masu.processor.ocp.ocp_cost_model_cost_updater import OCPCostModelCostUpdat
 from masu.test import MasuTestCase
 from masu.util.common import SummaryRangeConfig
 from masu.util.ocp.common import get_amortized_monthly_cost_model_rate
+from reporting.provider.ocp.models import OCPCostUIBreakDownP
 from reporting.provider.ocp.models import OCPUsageLineItemDailySummary
 from reporting.provider.ocp.models import OCPUsageReportPeriod
 from reporting.provider.ocp.models import RatesToUsage
@@ -878,6 +880,16 @@ class ZeroRateMeteringTest(_MeteringFixture):
         self.assertEqual(self._default_tag_rows(has_default=False, use_rtu=True), [])
 
 
+# The monthly_cost_type of distributed rows (as in the distribution and breakdown templates).
+DISTRIBUTED_TYPES = (
+    "worker_distributed",
+    "platform_distributed",
+    "gpu_distributed",
+    "unattributed_storage",
+    "unattributed_network",
+)
+
+
 class ZeroRateWholeRunTest(MasuTestCase):
     """Adding rates of 0 to a cost model adds metered RTU rows and changes nothing else.
 
@@ -978,6 +990,10 @@ class ZeroRateWholeRunTest(MasuTestCase):
             }
             cost_model.save()
 
+    def _cost_model_id(self):
+        with schema_context(self.schema):
+            return CostModelMap.objects.get(provider_uuid=self.ocp_provider_uuid).cost_model_id
+
     def test_zero_rates_add_metered_rows_and_change_nothing_else(self):
         cost_model_id, daily_before, distributed_before, zero_before = self._run()
         self.assertIsNotNone(cost_model_id, "the test provider has a cost model")
@@ -1004,3 +1020,54 @@ class ZeroRateWholeRunTest(MasuTestCase):
                 self.assertEqual((row["rate_value"], row["calculated_cost"]), (0, 0))
                 self.assertIsNotNone(row["metered_quantity"])
         self.assertTrue(any(row["metered_quantity"] > 0 for row in zero_after))
+
+    def test_breakdown_leaves_carry_the_metering(self):
+        """Each project leaf has its rows' metric, quantity and rate; zero rates have leaves at cost 0."""
+        self._run()
+        with schema_context(self.schema):
+            price_list = PriceListCostModelMap.objects.filter(cost_model_id=self._cost_model_id()).first().price_list
+            for metric, metric_type in self.ZERO_RATES:
+                Rate.objects.create(
+                    price_list=price_list,
+                    custom_name=f"zero {metric}"[:50],
+                    metric=metric,
+                    metric_type=metric_type,
+                    cost_type="Supplementary",
+                    default_rate=Decimal("0"),
+                )
+        self._run()
+        start, end = self.dh.this_month_start.date(), self.dh.this_month_end.date()
+        with schema_context(self.schema):
+            # The breakdown step alone: populate_ui_summary_tables also runs Trino queries.
+            OCPReportDBAccessor(self.schema)._populate_cost_breakdown_ui_summary_table(
+                {"start_date": start, "end_date": end, "schema": self.schema, "source_uuid": self.ocp_provider_uuid}
+            )
+            expected = defaultdict(lambda: [Decimal(0), set(), set()])
+            for row in RatesToUsage.objects.filter(
+                source_uuid=self.ocp_provider_uuid, usage_start__gte=start, metric__isnull=False
+            ).exclude(monthly_cost_type__in=DISTRIBUTED_TYPES):
+                key = (row.usage_start, row.namespace, row.node or "", row.custom_name)
+                expected[key][0] += row.metered_quantity
+                expected[key][1].add(row.rate_value)
+                expected[key][2].add(row.metric)
+            leaves = list(
+                OCPCostUIBreakDownP.objects.filter(
+                    source_uuid=self.ocp_provider_uuid, usage_start__gte=start, depth=4, top_category="project"
+                ).exclude(breakdown_category="markup")
+            )
+            inner = OCPCostUIBreakDownP.objects.filter(
+                source_uuid=self.ocp_provider_uuid, usage_start__gte=start, depth__lt=4
+            )
+            self.assertFalse(inner.filter(metric__isnull=False).exists(), "inner nodes mix units")
+        self.assertTrue(leaves)
+        for leaf in leaves:
+            key = (leaf.usage_start, leaf.namespace, leaf.node or "", leaf.custom_name)
+            with self.subTest(leaf=key):
+                quantity, rates, metrics = expected[key]
+                self.assertEqual({leaf.metric}, metrics)
+                self.assertAlmostEqual(leaf.metered_quantity, quantity, places=9)
+                self.assertEqual(leaf.rate_value, rates.pop() if len(rates) == 1 else None)
+        zero_leaves = [leaf for leaf in leaves if leaf.metric in {metric for metric, _ in self.ZERO_RATES}]
+        self.assertTrue(zero_leaves, "rates of 0 have breakdown leaves")
+        for leaf in zero_leaves:
+            self.assertEqual((leaf.cost_value, leaf.rate_value), (0, 0))

@@ -540,6 +540,13 @@ class CostBreakdownFlatItemSerializer(serializers.Serializer):
     cost_model_rate_type = serializers.CharField(allow_null=True)
     cost_value = serializers.DecimalField(max_digits=33, decimal_places=15, allow_null=True)
     distributed_cost = serializers.DecimalField(max_digits=33, decimal_places=15, allow_null=True)
+    # Metering (COST-7529): set on per-rate leaves (depth-4 project leaves); NULL on inner nodes, which
+    # mix units, and on distributed and markup leaves. rate_value is in the requested currency, and NULL
+    # when the leaf's rows had different rates (tag values, a rate changed within the period).
+    metric = serializers.CharField(allow_null=True)
+    unit = serializers.CharField(allow_null=True)
+    metered_quantity = serializers.DecimalField(max_digits=33, decimal_places=15, allow_null=True)
+    rate_value = serializers.DecimalField(max_digits=33, decimal_places=15, allow_null=True)
 
 
 class CostBreakdownTreeNodeSerializer(CostBreakdownFlatItemSerializer):

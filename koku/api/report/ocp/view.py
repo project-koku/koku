@@ -13,6 +13,7 @@ from api.common.permissions.openshift_access import OpenShiftAccessPermission
 from api.common.throttling import OcpReportQueryThrottle
 from api.common.throttling import OcpReportQueryTightenThrottle
 from api.common.throttling import OcpTagQueryThrottle
+from api.metrics.constants import COST_MODEL_METRIC_MAP
 from api.models import Provider
 from api.report.ocp.query_handler import OCPReportQueryHandler
 from api.report.ocp.serializers import OCPCostBreakdownQueryParamSerializer
@@ -131,6 +132,24 @@ class OCPCostBreakdownView(OCPView):
         return path.rsplit(".", 1)[0] if "." in path else cls.ROOT_PATH
 
     COST_FIELDS = ("cost_value", "distributed_cost")
+    # Metering (COST-7529): leaves only. Inner nodes mix units, so they have none.
+    METERING_FIELDS = ("metric", "unit", "metered_quantity", "rate_value")
+
+    @staticmethod
+    def _unit(metric):
+        return COST_MODEL_METRIC_MAP.get(metric, {}).get("label_measurement_unit") if metric else None
+
+    @classmethod
+    def _add_units(cls, data_item):
+        """Give every row with a metric its unit, in flat and tree responses alike."""
+        if isinstance(data_item, dict):
+            if "metric" in data_item:
+                data_item["unit"] = cls._unit(data_item["metric"])
+            for value in data_item.values():
+                cls._add_units(value)
+        elif isinstance(data_item, list):
+            for item in data_item:
+                cls._add_units(item)
 
     @classmethod
     def _add_costs(cls, node, source):
@@ -145,7 +164,13 @@ class OCPCostBreakdownView(OCPView):
         for item in values:
             path = item.get("path", "")
             if path in rows:
-                cls._add_costs(rows[path], item)
+                row = rows[path]
+                cls._add_costs(row, item)
+                # The same leaf from several clusters: one meter, quantities add up; one rate if equal.
+                if row.get("metered_quantity") is not None or item.get("metered_quantity") is not None:
+                    row["metered_quantity"] = (row.get("metered_quantity") or 0) + (item.get("metered_quantity") or 0)
+                if row.get("rate_value") != item.get("rate_value"):
+                    row["rate_value"] = None
             else:
                 rows[path] = dict(item)
         return rows
@@ -163,7 +188,13 @@ class OCPCostBreakdownView(OCPView):
             "metric_type": "aggregate",
             "cost_model_rate_type": None,
         }
-        return {**template, "cost_value": None, "distributed_cost": None, "children": []}
+        return {
+            **template,
+            **dict.fromkeys(cls.METERING_FIELDS),
+            "cost_value": None,
+            "distributed_cost": None,
+            "children": [],
+        }
 
     @classmethod
     def _attach(cls, leaf, rows, nodes):
@@ -260,5 +291,7 @@ class OCPCostBreakdownView(OCPView):
         if (tree or max_depth) and response.status_code == status.HTTP_200_OK and hasattr(response, "data"):
             for date_group in response.data.get("data", []):
                 self._transform_to_tree(date_group, tree=tree, max_depth=int(max_depth) if max_depth else None)
+        if response.status_code == status.HTTP_200_OK and hasattr(response, "data"):
+            self._add_units(response.data.get("data", []))
 
         return response

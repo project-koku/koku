@@ -2439,13 +2439,18 @@ class OCPCostBreakdownTotalsTest(MasuTestCase):
             None,
             Decimal("30"),
         )
-        for namespace, cost in (("ns-a", Decimal("50")), ("ns-b", Decimal("20"))):
+        # Metering: ns-a 25 core-hours at 2 each day; ns-b's rate changes from 2 to 4 on the second day.
+        ns_b_rate = Decimal("2") if day == self.first_day else Decimal("4")
+        for namespace, cost, rate in (("ns-a", Decimal("50"), Decimal("2")), ("ns-b", Decimal("20"), ns_b_rate)):
             self._row(
                 day,
                 namespace=namespace,
                 node="node-1",
                 custom_name="cpu",
                 metric_type="cpu",
+                metric="cpu_core_usage_per_hour",
+                metered_quantity=cost / rate,
+                rate_value=rate,
                 cost_model_rate_type="Supplementary",
                 path=f"project.usage_cost.{namespace}.node-1.cpu",
                 parent_path="project.usage_cost",
@@ -2564,6 +2569,32 @@ class OCPCostBreakdownTotalsTest(MasuTestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("max_depth", str(response.data))
 
+    def _metering(self, data, path):
+        """A path's metering in the monthly bucket, from either view."""
+        if "tree" in data["data"][0]:
+            node = self._find(data["data"][0]["tree"], path)
+        else:
+            node = next(row for group in data["data"] for row in group["values"] if row["path"] == path)
+        return {field: node.get(field) for field in ("metric", "unit", "metered_quantity", "rate_value")}
+
+    def test_leaves_carry_their_metering(self):
+        """A leaf has its meter, the period's quantity and its rate; inner nodes mix units and have none.
+
+        ns-b's rate changed within the period, so it has no single rate (COST-7529).
+        """
+        for view in ("flat", "tree"):
+            with self.subTest(view=view):
+                data = self._get(view=view)
+                ns_a = self._metering(data, "project.usage_cost.ns-a.node-1.cpu")
+                self.assertEqual((ns_a["metric"], ns_a["unit"]), ("cpu_core_usage_per_hour", "core-hours"))
+                self.assertEqual(Decimal(str(ns_a["metered_quantity"])), Decimal("50"))
+                self.assertEqual(Decimal(str(ns_a["rate_value"])), Decimal("2"))
+                ns_b = self._metering(data, "project.usage_cost.ns-b.node-1.cpu")
+                self.assertEqual(Decimal(str(ns_b["metered_quantity"])), Decimal("15"))
+                self.assertIsNone(ns_b["rate_value"])
+                for path in ("total_cost", "project.usage_cost"):
+                    self.assertEqual(set(self._metering(data, path).values()), {None}, path)
+
     def test_costs_are_converted_to_the_requested_currency(self):
         """Every amount and meta.total use the handler's exchange rate (QE plan BD-33).
 
@@ -2591,6 +2622,9 @@ class OCPCostBreakdownTotalsTest(MasuTestCase):
                         self.assertEqual(self._cost(root), Decimal("400"))
                         leaf = self._find(root, "project.usage_cost.ns-a.node-1.cpu")
                         self.assertEqual(self._cost(leaf), Decimal("200"))
+                        # The rate is converted like the costs; the quantity is not.
+                        self.assertEqual(Decimal(str(leaf["rate_value"])), Decimal("4"))
+                        self.assertEqual(Decimal(str(leaf["metered_quantity"])), Decimal("50"))
                     else:
                         leaf = next(
                             row
