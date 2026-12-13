@@ -1274,8 +1274,9 @@ AND (month = {{month_no_zero}} OR month = {{month}})
             ctx,
             use_rtu,
         )
-        if not rate:
-            # since we don't have a rate, we have no new costs to calculate.
+        if rate is None or (not rate and not use_rtu):
+            # No rate: no new costs to calculate. On the RTU path a rate of 0 still writes rows,
+            # which carry the metered quantity at cost 0 (COST-7529).
             return
 
         # Insert
@@ -1780,7 +1781,9 @@ AND (month = {{month_no_zero}} OR month = {{month}})
                     key_value_pair = []
                     tag_vals = tags.get(tag_key)
                     rate_value = tag_vals.get("default_value", 0)
-                    if rate_value == 0:
+                    # tag_key_default is 0 both for a default of 0 and for no default; only an explicit
+                    # default of 0 is metered, and only on the RTU path (COST-7529).
+                    if rate_value == 0 and not (use_rtu and tag_vals.get("has_default")):
                         continue
                     value_names = tag_vals.get("defined_keys", [])
                     for value_to_skip in value_names:

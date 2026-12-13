@@ -386,7 +386,12 @@ class CostModelDBAccessorTagRatesTest(MasuTestCase):
                 expected_default_keys = metric_rates.get("default_other_keys")
                 expected_cost_type = metric_rates.get("cost_type")
                 expected_dict = {
-                    expected_key: {"default_value": expected_default_value, "defined_keys": expected_default_keys}
+                    expected_key: {
+                        "default_value": expected_default_value,
+                        "defined_keys": expected_default_keys,
+                        # build_tag_rates defines a default for every tag key.
+                        "has_default": True,
+                    }
                 }
                 self.assertEqual(result_infra_rates.get(metric_name), expected_dict)
                 self.assertEqual(expected_cost_type, cost_type)
@@ -404,7 +409,12 @@ class CostModelDBAccessorTagRatesTest(MasuTestCase):
                 expected_default_keys = metric_rates.get("default_other_keys")
                 expected_cost_type = metric_rates.get("cost_type")
                 expected_dict = {
-                    expected_key: {"default_value": expected_default_value, "defined_keys": expected_default_keys}
+                    expected_key: {
+                        "default_value": expected_default_value,
+                        "defined_keys": expected_default_keys,
+                        # build_tag_rates defines a default for every tag key.
+                        "has_default": True,
+                    }
                 }
                 self.assertEqual(result_suppla_rates.get(metric_name), expected_dict)
                 self.assertEqual(expected_cost_type, cost_type)

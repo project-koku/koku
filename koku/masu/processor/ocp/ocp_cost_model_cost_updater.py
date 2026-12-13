@@ -393,12 +393,17 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
             ) in OCPUsageLineItemDailySummary.MONTHLY_COST_RATE_MAP.items():
                 rate_type = None
                 rate = None
-                if self._infra_rates.get(rate_term):
-                    rate_type = metric_constants.INFRASTRUCTURE_COST_TYPE
-                    rate = self._infra_rates.get(rate_term)
-                elif self._supplementary_rates.get(rate_term):
-                    rate_type = metric_constants.SUPPLEMENTARY_COST_TYPE
-                    rate = self._supplementary_rates.get(rate_term)
+                candidates = (
+                    (metric_constants.INFRASTRUCTURE_COST_TYPE, self._infra_rates.get(rate_term)),
+                    (metric_constants.SUPPLEMENTARY_COST_TYPE, self._supplementary_rates.get(rate_term)),
+                )
+                # A nonzero rate wins, Infrastructure first, as before. On the RTU path a rate of 0 is
+                # still applied when no nonzero one exists: its rows carry the quantity (COST-7529).
+                chosen = next((c for c in candidates if c[1]), None)
+                if chosen is None and use_rtu:
+                    chosen = next((c for c in candidates if c[1] is not None), None)
+                if chosen:
+                    rate_type, rate = chosen
 
                 log_msg = "updating"
                 if rate is None:

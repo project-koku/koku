@@ -255,12 +255,14 @@ class CostModelDBAccessor:
             tag_rate_dict = {}
             tag_key = tag.get("tag_key")
             default_rate = 0
+            has_default = False
             for tag_rate in tag.get("tag_values"):
                 rate_value = float(tag_rate.get("value"))
                 unit = tag_rate.get("unit")
                 default = tag_rate.get("default")
                 if default:
                     default_rate = rate_value
+                    has_default = True
                 tag_value = tag_rate.get("tag_value")
                 tag_rate_dict[tag_value] = {
                     "unit": unit,
@@ -272,6 +274,7 @@ class CostModelDBAccessor:
                     "tag_key": tag_key,
                     "tag_values": tag_rate_dict,
                     "tag_key_default": default_rate,
+                    "tag_key_has_default": has_default,
                 }
             )
             if metric_name in metric_rate_map.keys():
@@ -344,6 +347,8 @@ class CostModelDBAccessor:
                     tag_dict[tag_key] = {
                         "default_value": default_value,
                         "defined_keys": tag_keys_to_ignore,
+                        # Tells a default of 0 from no default (default_value is 0 for both).
+                        "has_default": tag.get("tag_key_has_default", False),
                     }
                     results_dict[key] = tag_dict
         return results_dict
@@ -401,6 +406,8 @@ class CostModelDBAccessor:
                     tag_dict[tag_key] = {
                         "default_value": default_value,
                         "defined_keys": tag_keys_to_ignore,
+                        # Tells a default of 0 from no default (default_value is 0 for both).
+                        "has_default": tag.get("tag_key_has_default", False),
                     }
                     results_dict[key] = tag_dict
         return results_dict

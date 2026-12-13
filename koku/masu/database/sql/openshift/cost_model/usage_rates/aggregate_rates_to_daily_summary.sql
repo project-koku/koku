@@ -82,6 +82,9 @@ WHERE rtu.usage_start >= {{start_date}}
   AND rtu.report_period_id = {{report_period_id}}
   AND rtu.metric_type IN ('cpu', 'memory', 'storage')
   AND rtu.monthly_cost_type IS NULL
+  -- Rows of rates of 0 carry only metering (COST-7529): they add no cost and would add
+  -- cost-0 rows the daily summary does not have without them.
+  AND (rtu.rate_value IS DISTINCT FROM 0 OR COALESCE(rtu.distributed_cost, 0) != 0)
 GROUP BY
     rtu.report_period_id,
     rtu.cluster_id,
@@ -149,6 +152,7 @@ WHERE rtu.usage_start >= {{start_date}}
   AND rtu.source_uuid = {{source_uuid}}
   AND rtu.report_period_id = {{report_period_id}}
   AND rtu.monthly_cost_type IS NOT NULL
+  AND (rtu.rate_value IS DISTINCT FROM 0 OR COALESCE(rtu.distributed_cost, 0) != 0)
 GROUP BY
     rtu.report_period_id,
     rtu.cluster_id,

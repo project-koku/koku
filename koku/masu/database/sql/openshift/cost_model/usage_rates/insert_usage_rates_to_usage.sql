@@ -192,8 +192,8 @@ rate_names AS (
            r.metric_type, r.default_rate, r.cost_type
     FROM {{schema | sqlsafe}}.cost_model_rate r
     JOIN effective_pl epl ON r.price_list_id = epl.price_list_id
+    -- Rates of 0 are kept: their rows carry the metered quantity at cost 0 (COST-7529).
     WHERE r.default_rate IS NOT NULL
-      AND r.default_rate != 0
 )
 
 INSERT INTO {{schema | sqlsafe}}.rates_to_usage (

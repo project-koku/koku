@@ -20,6 +20,7 @@ from django.conf import settings
 from django_tenants.utils import schema_context
 
 from cost_models.models import CostModel
+from cost_models.models import CostModelMap
 from cost_models.models import PriceList
 from cost_models.models import PriceListCostModelMap
 from cost_models.models import Rate
@@ -774,3 +775,232 @@ class WholeRunMeteringTest(MasuTestCase):
                 product = row["metered_quantity"] * row["rate_value"]
                 # GPU costs round rate / days to 9 places before multiplying.
                 self.assertLessEqual(abs(row["calculated_cost"] - product), Decimal("1e-6") * max(1, abs(product)))
+
+
+class ZeroRateMeteringTest(_MeteringFixture):
+    """A rate of 0 writes RTU rows with the quantity at cost 0, on the RTU path only (COST-7529)."""
+
+    def _set_rate(self, metric, value):
+        with schema_context(self.schema):
+            Rate.objects.filter(price_list__cost_model_maps__cost_model=self.cost_model, metric=metric).update(
+                default_rate=value
+            )
+
+    def test_zero_usage_rate_is_metered(self):
+        self._set_rate("cpu_core_usage_per_hour", Decimal("0"))
+        with schema_context(self.schema):
+            OCPReportDBAccessor(self.schema).populate_usage_rates_to_usage(
+                DAY, DAY, uuid.UUID(str(self.ocp_provider_uuid)), self.report_period.id, self.cost_model.uuid
+            )
+            row = RatesToUsage.objects.get(report_period_id=self.report_period.id, metric="cpu_core_usage_per_hour")
+        self.assertEqual(row.rate_value, Decimal("0"))
+        self.assertEqual(row.calculated_cost, Decimal("0"))
+        self.assertEqual(row.metered_quantity, Decimal("4"))
+
+    def _monthly(self, use_rtu):
+        with schema_context(self.schema):
+            OCPReportDBAccessor(self.schema).populate_monthly_cost_sql(
+                "Node",
+                "Infrastructure",
+                get_amortized_monthly_cost_model_rate(Decimal("0"), DAY),
+                DAY,
+                DAY,
+                "cpu",
+                uuid.UUID(str(self.ocp_provider_uuid)),
+                cost_model_id=self.cost_model.uuid,
+                custom_name="node_cost_per_month",
+                use_rtu=use_rtu,
+                metric="node_cost_per_month",
+                monthly_rate=Decimal("0"),
+            )
+            return (
+                list(RatesToUsage.objects.filter(report_period_id=self.report_period.id, monthly_cost_type="Node")),
+                OCPUsageLineItemDailySummary.objects.filter(
+                    report_period=self.report_period, monthly_cost_type="Node"
+                ).count(),
+            )
+
+    def test_zero_monthly_rate_is_metered_on_the_rtu_path(self):
+        rtu_rows, _ = self._monthly(use_rtu=True)
+        self.assertEqual(len(rtu_rows), 1)
+        row = rtu_rows[0]
+        self.assertEqual((row.metric, row.rate_value, row.calculated_cost), ("node_cost_per_month", 0, 0))
+        self.assertAlmostEqual(row.metered_quantity, Decimal(3) / 192 / 30, places=12)
+
+    def test_zero_monthly_rate_writes_nothing_on_the_legacy_path(self):
+        rtu_rows, daily_rows = self._monthly(use_rtu=False)
+        self.assertEqual((rtu_rows, daily_rows), ([], 0))
+
+    def _monthly_choice(self, infra, supplementary, use_rtu):
+        updater = OCPCostModelCostUpdater(schema=self.schema, provider=self.ocp_provider)
+        updater._infra_rates = infra
+        updater._supplementary_rates = supplementary
+        with patch.object(OCPReportDBAccessor, "populate_monthly_cost_sql") as populate:
+            updater._update_monthly_cost(DAY, DAY, use_rtu=use_rtu)
+        calls = {call.args[0]: (call.args[1], call.kwargs["monthly_rate"]) for call in populate.call_args_list}
+        return calls["Node"]
+
+    def test_monthly_choice_prefers_a_nonzero_rate(self):
+        """Infrastructure 0 and Supplementary 5: Supplementary is charged, as before."""
+        metric = "node_cost_per_month"
+        self.assertEqual(self._monthly_choice({metric: 0}, {metric: 5}, use_rtu=True), ("Supplementary", 5))
+        self.assertEqual(self._monthly_choice({metric: 0}, {metric: 5}, use_rtu=False), ("Supplementary", 5))
+
+    def test_monthly_choice_applies_a_lone_zero_rate_on_the_rtu_path_only(self):
+        metric = "node_cost_per_month"
+        self.assertEqual(self._monthly_choice({}, {metric: 0}, use_rtu=True), ("Supplementary", 0))
+        self.assertEqual(self._monthly_choice({}, {metric: 0}, use_rtu=False), (None, None))
+
+    def _default_tag_rows(self, has_default, use_rtu):
+        metric = "cpu_core_usage_per_hour"
+        with schema_context(self.schema):
+            base = OCPUsageLineItemDailySummary.objects.filter(report_period=self.report_period).first()
+            base.pod_labels = {"app": "db"}
+            base.save()
+            OCPReportDBAccessor(self.schema).populate_tag_usage_default_costs(
+                {metric: {"app": {"default_value": 0, "defined_keys": ["web"], "has_default": has_default}}},
+                {},
+                DAY,
+                DAY,
+                base.cluster_id,
+                cost_model_id=self.cost_model.uuid,
+                source_uuid=self.ocp_provider_uuid,
+                report_period_id=self.report_period.id,
+                use_rtu=use_rtu,
+            )
+            return list(RatesToUsage.objects.filter(report_period_id=self.report_period.id, monthly_cost_type="Tag"))
+
+    def test_explicit_zero_tag_default_is_metered(self):
+        rows = self._default_tag_rows(has_default=True, use_rtu=True)
+        self.assertEqual([(row.metered_quantity, row.rate_value, row.calculated_cost) for row in rows], [(4, 0, 0)])
+
+    def test_missing_tag_default_writes_nothing(self):
+        self.assertEqual(self._default_tag_rows(has_default=False, use_rtu=True), [])
+
+
+class ZeroRateWholeRunTest(MasuTestCase):
+    """Adding rates of 0 to a cost model adds metered RTU rows and changes nothing else.
+
+    Runs the cost model updater with RTU on, distribution and aggregation included, before and after
+    adding a usage rate and a monthly rate of 0: the daily summary and the distributed rows must be
+    identical, and the new rates must have rows with their quantity at cost 0.
+    """
+
+    ZERO_RATES = (
+        ("cluster_core_cost_per_hour", "cpu"),
+        ("node_core_cost_per_month", "node"),
+    )
+    DAILY_FIELDS = (
+        "usage_start",
+        "namespace",
+        "node",
+        "data_source",
+        "persistentvolumeclaim",
+        "cost_model_rate_type",
+        "monthly_cost_type",
+        "cost_model_cpu_cost",
+        "cost_model_memory_cost",
+        "cost_model_volume_cost",
+        "distributed_cost",
+    )
+
+    def _run(self):
+        updater = OCPCostModelCostUpdater(schema=self.schema, provider=self.ocp_provider)
+        start = self.dh.this_month_start
+        summary_range = SummaryRangeConfig(
+            schema=self.schema,
+            provider_uuid=self.ocp_provider_uuid,
+            start_date=start,
+            end_date=self.dh.this_month_end,
+            cost_model_update=True,
+        )
+        patches = [
+            patch(
+                "masu.processor.ocp.ocp_cost_model_cost_updater.is_feature_flag_enabled_by_schema",
+                return_value=True,
+            ),
+            patch.object(OCPReportDBAccessor, "populate_ui_summary_tables"),
+        ]
+        if not settings.ONPREM:
+            patches += [
+                patch.object(updater, "_update_vm_usage_costs"),
+                patch.object(OCPReportDBAccessor, "populate_tag_based_costs"),
+                patch("masu.database.ocp_report_db_accessor.trino_table_exists", return_value=False),
+            ]
+        for active in patches:
+            active.start()
+        try:
+            updater.update_summary_cost_model_costs(summary_range)
+        finally:
+            for active in patches:
+                active.stop()
+        with schema_context(self.schema):
+            daily = sorted(
+                map(
+                    str,
+                    OCPUsageLineItemDailySummary.objects.filter(
+                        source_uuid=self.ocp_provider_uuid,
+                        usage_start__gte=start.date(),
+                        cost_model_rate_type__isnull=False,
+                    ).values_list(*self.DAILY_FIELDS),
+                )
+            )
+            distributed = sorted(
+                map(
+                    str,
+                    RatesToUsage.objects.filter(
+                        source_uuid=self.ocp_provider_uuid,
+                        usage_start__gte=start.date(),
+                        distributed_cost__isnull=False,
+                    ).values_list("usage_start", "namespace", "node", "monthly_cost_type", "distributed_cost"),
+                )
+            )
+            zero_rows = list(
+                RatesToUsage.objects.filter(
+                    source_uuid=self.ocp_provider_uuid,
+                    usage_start__gte=start.date(),
+                    metric__in=[metric for metric, _ in self.ZERO_RATES],
+                ).values("metric", "rate_value", "calculated_cost", "metered_quantity")
+            )
+        return updater._cost_model_id, daily, distributed, zero_rows
+
+    def setUp(self):
+        super().setUp()
+        with schema_context(self.schema):
+            # The fixture's cost model distributes nothing; platform distribution has sources in it.
+            cost_model = CostModelMap.objects.get(provider_uuid=self.ocp_provider_uuid).cost_model
+            cost_model.distribution_info = {
+                "distribution_type": "cpu",
+                "platform_cost": True,
+                "worker_cost": True,
+                "network_unattributed": True,
+                "storage_unattributed": True,
+            }
+            cost_model.save()
+
+    def test_zero_rates_add_metered_rows_and_change_nothing_else(self):
+        cost_model_id, daily_before, distributed_before, zero_before = self._run()
+        self.assertIsNotNone(cost_model_id, "the test provider has a cost model")
+        self.assertEqual(zero_before, [])
+        self.assertTrue(daily_before)
+        self.assertTrue(distributed_before, "platform cost is distributed")
+        with schema_context(self.schema):
+            price_list = PriceListCostModelMap.objects.filter(cost_model_id=cost_model_id).first().price_list
+            for metric, metric_type in self.ZERO_RATES:
+                Rate.objects.create(
+                    price_list=price_list,
+                    custom_name=f"zero {metric}"[:50],
+                    metric=metric,
+                    metric_type=metric_type,
+                    cost_type="Supplementary",
+                    default_rate=Decimal("0"),
+                )
+        _, daily_after, distributed_after, zero_after = self._run()
+        self.assertEqual(daily_after, daily_before)
+        self.assertEqual(distributed_after, distributed_before)
+        self.assertEqual({row["metric"] for row in zero_after}, {metric for metric, _ in self.ZERO_RATES})
+        for row in zero_after:
+            with self.subTest(metric=row["metric"]):
+                self.assertEqual((row["rate_value"], row["calculated_cost"]), (0, 0))
+                self.assertIsNotNone(row["metered_quantity"])
+        self.assertTrue(any(row["metered_quantity"] > 0 for row in zero_after))
