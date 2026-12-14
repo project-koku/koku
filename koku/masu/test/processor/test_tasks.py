@@ -1715,6 +1715,7 @@ class TestWorkerCacheThrottling(MasuTestCase):
             mock_requeues.labels.assert_any_call(reason="duplicate", queue_class="default")
             mock_requeues.labels.assert_any_call(reason="rate_limited", queue_class="xl")
             self.assertEqual(mock_requeues.labels.call_count, 2)
+            self.assertEqual(mock_requeues.labels.return_value.inc.call_count, 2)
             requeue_events = [
                 call.args[0]
                 for call in mock_log.call_args_list
