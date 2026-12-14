@@ -134,7 +134,7 @@ def stage_ingress_s3_inbox(request_id, value, context):
                 jira="COST-8282",
             )
         )
-        _enqueue_register_ingress(request_id, context)
+        enqueue_register_ingress(request_id, context)
         return SUCCESS_CONFIRM_STATUS
     finally:
         if payload_path is not None:
