@@ -49,7 +49,6 @@ from masu.external.downloader.report_downloader_base import ReportDownloaderWarn
 from masu.external.report_downloader import ReportDownloaderError
 from masu.processor import is_celery_task_delay_disabled
 from masu.processor import is_cost_model_processing_disabled
-from masu.processor import is_cost_model_single_flight_enabled
 from masu.processor import is_ocp_on_cloud_single_flight_enabled
 from masu.processor import is_ocp_on_cloud_summary_disabled
 from masu.processor import is_rate_limit_customer_large
@@ -1483,7 +1482,9 @@ def update_cost_model_costs(  # noqa: C901
     }
     LOG.info(log_json(tracing_id, msg="updating cost model costs", context=context))
 
-    single_flight = not synchronous and is_cost_model_single_flight_enabled(schema_name)
+    # Synchronous calls (no production caller) keep running without the lock: deferring would leave
+    # the caller without its costs.
+    single_flight = not synchronous
     try:
         if single_flight:
             # Same defaults as CostModelCostUpdater.update_cost_model_costs.

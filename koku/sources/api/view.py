@@ -49,7 +49,6 @@ from sources.api.serializers import AdminSourcesSerializer
 from sources.api.serializers import SourcesDependencyError
 from sources.api.serializers import SourcesSerializer
 from sources.api.source_type_mapping import get_provider_type
-from sources.kafka_publisher import publish_application_destroy_event
 from sources.storage import SourcesStorageError
 
 
@@ -74,10 +73,6 @@ class DestroySourceMixin(mixins.DestroyModelMixin):
                 LOG.error(msg)
                 return Response(msg, status=500)
             else:
-                # Publish destroy event to Kafka before deleting the source model
-                # This ensures downstream services (e.g., ros-ocp-backend) are notified
-                if settings.ONPREM:
-                    publish_application_destroy_event(source)
                 result = super().destroy(request, *args, **kwargs)
                 invalidate_sources_cache(schema_name, reason="source-api")
                 return result
