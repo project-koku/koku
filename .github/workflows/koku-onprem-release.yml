@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ${{ github.event_name == 'workflow_dispatch' && 'quay.io/dnakabaa/koku' || 'quay.io/project-koku/koku-onprem' }}
+  IMAGE: quay.io/project-koku/koku-onprem
 
 jobs:
   build:
@@ -77,10 +77,10 @@ jobs:
           done
 
       - name: Publish to Quay
+        if: github.event_name == 'push'
         env:
-          TAG: ${{ github.event_name == 'workflow_dispatch' && format('onprem-test-{0}-{1}', github.run_id, github.run_attempt) || github.ref_name }}
-          QUAY_USER: ${{ secrets[github.event_name == 'workflow_dispatch' && 'QUAY_TEST_USER' || 'QUAY_USER'] }}
-          QUAY_TOKEN: ${{ secrets[github.event_name == 'workflow_dispatch' && 'QUAY_TEST_TOKEN' || 'QUAY_TOKEN'] }}
+          QUAY_USER: ${{ secrets.QUAY_USER }}
+          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
         run: |
           echo "$QUAY_TOKEN" | sudo podman login quay.io --username "$QUAY_USER" --password-stdin
-          sudo podman manifest push --all localhost/koku-onprem "docker://$IMAGE:$TAG"
+          sudo podman manifest push --all localhost/koku-onprem "docker://$IMAGE:$GITHUB_REF_NAME"
