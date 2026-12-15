@@ -112,6 +112,19 @@ class TrinoReportDBAccessor(ReportDBAccessor):
         # This method exists only to satisfy the abstract base class
         return ""
 
+    def get_delete_day_by_source_file_sql(
+        self,
+        schema_name: str,
+        table_name: str,
+        source: str,
+        year: str,
+        month: str,
+        start_date: str,
+        source_file: str,
+    ):
+        """Trino delete by source_file - not used, Trino uses S3 file overwrite."""
+        return ""
+
     def get_check_day_exists_sql(
         self,
         schema_name: str,

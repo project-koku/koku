@@ -37,6 +37,8 @@ class MockUnleashClient:
         "cost-management.backend.constant-currency": False,
         # No Hive rolling-deploy race on-prem; keep partition writes aligned with SaaS.
         "cost-management.backend.ocp_hive_zero_pad_partitions": True,
+        # On-prem append path needs same-CSV-part replace; SaaS overwrites S3 keys.
+        "cost-management.backend.enable_ocp_self_hosted_source_file_replace": True,
     }
 
     def __init__(self, app_name, environment, instance_id, onprem=True, **kwargs):

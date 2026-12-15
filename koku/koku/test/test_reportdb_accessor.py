@@ -89,6 +89,22 @@ class TestPostgresReportDBAccessor(TestCase):
         self.assertIn("reportnumhours < 24", sql)
         self.assertIn("manifestid IS DISTINCT FROM '42'", sql)
 
+    def test_get_delete_day_by_source_file_sql(self):
+        """Delete by source_file matches one CSV stem for same-part replace."""
+        sql = self.accessor.get_delete_day_by_source_file_sql(
+            self.schema_name,
+            self.table_name,
+            self.source_uuid,
+            "2024",
+            "01",
+            "2024-01-15",
+            "pod_usage.2024-01-15.42.0",
+        )
+        self.assertIn("DELETE FROM", sql)
+        self.assertIn("source_file = 'pod_usage.2024-01-15.42.0'", sql)
+        self.assertIn("usage_start = DATE '2024-01-15'", sql)
+        self.assertNotIn("reportnumhours", sql)
+
     def test_get_check_day_exists_sql(self):
         """Test check day exists SQL generation."""
         sql = self.accessor.get_check_day_exists_sql(
