@@ -123,7 +123,7 @@ class TrinoReportDBAccessor(ReportDBAccessor):
         source_file: str,
     ):
         """Trino delete by source_file - not used, Trino uses S3 file overwrite."""
-        return ""
+        return "", ()
 
     def get_check_day_exists_sql(
         self,

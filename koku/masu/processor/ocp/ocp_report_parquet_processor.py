@@ -218,7 +218,7 @@ class OCPReportParquetProcessor(ReportParquetProcessorBase):
                     if not cursor.fetchone():
                         continue
 
-            delete_sql = get_report_db_accessor().get_delete_day_by_source_file_sql(
+            delete_sql, delete_params = get_report_db_accessor().get_delete_day_by_source_file_sql(
                 self._schema_name,
                 table_name,
                 self._provider_uuid,
@@ -229,7 +229,7 @@ class OCPReportParquetProcessor(ReportParquetProcessorBase):
             )
             with get_report_db_accessor().connect(schema=self._schema_name) as conn:
                 with conn.cursor() as cursor:
-                    cursor.execute(delete_sql)
+                    cursor.execute(delete_sql, delete_params)
                     total_deleted += cursor.rowcount
 
         LOG.info(

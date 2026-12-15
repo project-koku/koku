@@ -90,8 +90,8 @@ class TestPostgresReportDBAccessor(TestCase):
         self.assertIn("manifestid IS DISTINCT FROM '42'", sql)
 
     def test_get_delete_day_by_source_file_sql(self):
-        """Delete by source_file matches one CSV stem for same-part replace."""
-        sql = self.accessor.get_delete_day_by_source_file_sql(
+        """Delete by source_file binds values instead of interpolating them."""
+        sql, params = self.accessor.get_delete_day_by_source_file_sql(
             self.schema_name,
             self.table_name,
             self.source_uuid,
@@ -101,9 +101,34 @@ class TestPostgresReportDBAccessor(TestCase):
             "pod_usage.2024-01-15.42.0",
         )
         self.assertIn("DELETE FROM", sql)
-        self.assertIn("source_file = 'pod_usage.2024-01-15.42.0'", sql)
-        self.assertIn("usage_start = DATE '2024-01-15'", sql)
+        self.assertIn(f'"{self.schema_name}"."{self.table_name}"', sql)
+        self.assertIn("source = %s", sql)
+        self.assertIn("year = %s", sql)
+        self.assertIn("month = %s", sql)
+        self.assertIn("usage_start = %s::date", sql)
+        self.assertIn("source_file = %s", sql)
         self.assertNotIn("reportnumhours", sql)
+        self.assertNotIn("pod_usage.2024-01-15.42.0", sql)
+        self.assertEqual(
+            params,
+            (self.source_uuid, "2024", "01", "2024-01-15", "pod_usage.2024-01-15.42.0"),
+        )
+
+    def test_get_delete_day_by_source_file_sql_binds_hostile_stem(self):
+        """Quotes/semicolons in source_file must stay in bind params, not SQL text."""
+        hostile = "pod_usage'; SELECT pg_sleep(0); --"
+        sql, params = self.accessor.get_delete_day_by_source_file_sql(
+            self.schema_name,
+            self.table_name,
+            self.source_uuid,
+            "2024",
+            "01",
+            "2024-01-15",
+            hostile,
+        )
+        self.assertNotIn(hostile, sql)
+        self.assertNotIn("pg_sleep", sql)
+        self.assertEqual(params[-1], hostile)
 
     def test_get_check_day_exists_sql(self):
         """Test check day exists SQL generation."""

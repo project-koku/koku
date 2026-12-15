@@ -1037,6 +1037,36 @@ class TestParquetReportProcessor(MasuTestCase):
         )
 
     @override_settings(ONPREM=True)
+    @patch.object(ParquetReportProcessor, "_get_report_processor")
+    def test_delete_same_source_file_postgres_skips_hostile_fallback_stem(self, mock_get_processor):
+        """Uploader-supplied fallback names must not reach delete SQL."""
+        mock_processor = MagicMock()
+        mock_get_processor.return_value = mock_processor
+
+        filename = Path("pod_usage'; SELECT pg_sleep(0); --.csv")
+        report_processor = ParquetReportProcessor(
+            schema_name=self.schema,
+            report_path=filename,
+            provider_uuid=self.ocp_provider_uuid,
+            provider_type=Provider.PROVIDER_OCP,
+            manifest_id=self.ocp_manifest_id,
+            context={
+                "start_date": self.today,
+                "tracing_id": "test-123",
+                "ocp_files_to_process": {
+                    filename.stem: {
+                        "meta_reportdatestart": "2024-01-15",
+                        "meta_reportnumhours": "24",
+                    }
+                },
+            },
+        )
+        report_processor.start_date = "2024-01-15"
+        report_processor._delete_same_source_file_postgres(filename)
+        mock_processor.delete_by_source_file_postgres.assert_not_called()
+        mock_get_processor.assert_not_called()
+
+    @override_settings(ONPREM=True)
     @patch("masu.processor.parquet.parquet_report_processor.get_path_prefix", return_value="path")
     @patch("masu.processor.parquet.parquet_report_processor.is_ocp_self_hosted_source_file_replace_enabled")
     @patch.object(ParquetReportProcessor, "convert_csv_to_parquet", return_value=("base", [], [], True))

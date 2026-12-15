@@ -75,7 +75,10 @@ class ReportDBAccessor(ABC):
         start_date: str,
         source_file: str,
     ):
-        """Return the SQL to delete a day's data for a specific CSV source_file stem"""
+        """Return (SQL, params) to delete a day's data for one CSV source_file stem.
+
+        Values must be bound parameters, not interpolated into the SQL string.
+        """
         pass
 
     @abstractmethod

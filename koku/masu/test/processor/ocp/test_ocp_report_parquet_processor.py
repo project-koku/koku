@@ -177,12 +177,18 @@ class OCPReportProcessorParquetTest(MasuTestCase):
         mock_cursor.rowcount = 3
         # Both tables exist
         mock_cursor.fetchone.side_effect = [(1,), (1,)]
+        mock_accessor.get_delete_day_by_source_file_sql.return_value = ("DELETE ...", ("p1", "p2", "p3", "p4", "p5"))
 
-        self.processor.delete_by_source_file_postgres(self.start_date, f"pod_usage.2024-01-15.{self.manifest_id}.0")
+        stem = f"pod_usage.2024-01-15.{self.manifest_id}.0"
+        self.processor.delete_by_source_file_postgres(self.start_date, stem)
 
         self.assertEqual(mock_accessor.get_delete_day_by_source_file_sql.call_count, 2)
         first_call = mock_accessor.get_delete_day_by_source_file_sql.call_args_list[0]
-        self.assertEqual(first_call.args[6], f"pod_usage.2024-01-15.{self.manifest_id}.0")
+        self.assertEqual(first_call.args[6], stem)
+        # Each existing table: check execute(sql) then delete execute(sql, params)
+        parameterized = [call for call in mock_cursor.execute.call_args_list if len(call.args) >= 2]
+        self.assertEqual(len(parameterized), 2)
+        self.assertEqual(parameterized[0].args[1], ("p1", "p2", "p3", "p4", "p5"))
 
     @patch("koku.reportdb_accessor.get_report_db_accessor")
     def test_delete_by_source_file_postgres_skips_empty_stem(self, mock_get_accessor):

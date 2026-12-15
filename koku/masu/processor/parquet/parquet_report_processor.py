@@ -6,6 +6,7 @@
 import datetime
 import logging
 import os
+import re
 from functools import cached_property
 from pathlib import Path
 
@@ -49,6 +50,11 @@ PARQUET_EXT = ".parquet"
 
 DAILY_FILE_TYPE = "daily"
 OPENSHIFT_REPORT_TYPE = "openshift"
+
+# Server-generated daily CSV stems only:
+# {report_type}.{YYYY-MM-DD}.{manifest_id}.{counter}
+# Reject uploader-supplied fallback names before any delete SQL runs.
+OCP_DAILY_SOURCE_FILE_RE = re.compile(r"^[a-z_]+\.\d{4}-\d{2}-\d{2}\.\d+\.\d+$")
 
 
 class ReportsAlreadyProcessed(Exception):
@@ -725,9 +731,23 @@ class ParquetReportProcessor:
 
         Runs outside the s3_parquet_cleared_tracker gate so size-split sibling
         retries and same-part replays remain idempotent.
+
+        Only server-generated daily stems are eligible. Fallback archives keep
+        uploader-supplied names and must not drive destructive SQL.
         """
+        source_file = filename.stem
+        if not OCP_DAILY_SOURCE_FILE_RE.fullmatch(source_file):
+            LOG.info(
+                log_json(
+                    self.tracing_id,
+                    msg="skipping source_file replace for non-daily stem",
+                    context=self.error_context,
+                    source_file=source_file,
+                )
+            )
+            return
         processor = self._get_report_processor(daily=False)
-        processor.delete_by_source_file_postgres(self.start_date, filename.stem)
+        processor.delete_by_source_file_postgres(self.start_date, source_file)
 
     def _delete_old_data_trino(self, filename):
         metadata_key, metadata_value = self.get_metadata_kv(filename.stem)
