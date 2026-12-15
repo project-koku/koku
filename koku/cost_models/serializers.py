@@ -32,6 +32,30 @@ MARKUP_CHOICES = (("percent", "%"),)
 TAG_RATE_ONLY = (metric_constants.OCP_PROJECT_MONTH,)
 LOG = logging.getLogger(__name__)
 
+# Cost-model tag keys and values are label-matching strings. Constrain them to a
+# conservative character set at the API boundary -- rejecting quotes, backslash,
+# semicolon, backtick and ASCII control characters, which have no legitimate use
+# in a label key or value -- so they are handled consistently everywhere these
+# fields are consumed. Validating on the single write path avoids special-casing
+# each consumer.
+_DISALLOWED_TAG_CHARS = ("'", '"', "\\", ";", "`")
+
+
+def validate_tag_characters(value, field_name="tag"):
+    """Restrict a cost-model tag key/value to a safe character set.
+
+    Raises serializers.ValidationError if the value contains a quote, backslash,
+    semicolon, backtick, or any ASCII control character.
+    """
+    if value is None:
+        return value
+    for char in _DISALLOWED_TAG_CHARS:
+        if char in value:
+            raise serializers.ValidationError(f"A {field_name} may not contain the character {char!r}.")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise serializers.ValidationError(f"A {field_name} may not contain control characters.")
+    return value
+
 
 class UUIDKeyRelatedField(serializers.PrimaryKeyRelatedField):
     """Related field to handle UUIDs."""
@@ -141,6 +165,10 @@ class TagRateValueSerializer(serializers.Serializer):
     description = serializers.CharField(allow_blank=True, max_length=500, required=False)
     default = serializers.BooleanField()
 
+    def validate_tag_value(self, tag_value):
+        """Restrict tag values to a safe character set."""
+        return validate_tag_characters(tag_value, "tag_value")
+
     def validate_value(self, value):
         """Check that value is a positive value."""
         if value < 0:
@@ -167,6 +195,10 @@ class TagRateSerializer(serializers.Serializer):
 
     tag_key = serializers.CharField(max_length=100)
     tag_values = serializers.ListField()
+
+    def validate_tag_key(self, tag_key):
+        """Restrict tag keys to a safe character set."""
+        return validate_tag_characters(tag_key, "tag_key")
 
     def validate_tag_values(self, tag_values):
         """Run validation for tag_values"""
