@@ -46,6 +46,7 @@ from masu.processor import OCP_GPU_COST_MODEL_UNLEASH_FLAG
 from masu.processor import OCP_HIVE_ZERO_PAD_PARTITIONS_FLAG
 from masu.processor import OCP_TAG_MAPPING_MATERIALIZED_CANDIDATES_FLAG
 from masu.processor import OCP_TAG_MAPPING_PRE_ANALYZE_FLAG
+from masu.processor import OCP_UNMOUNTED_PVC_REQUEST_PRICING_FLAG
 from masu.processor.parquet.summary_sql_metadata import hive_partition_day_values
 from masu.util.common import filter_dictionary
 from masu.util.common import SummaryRangeConfig
@@ -674,6 +675,12 @@ AND (month = {{month_no_zero}} OR month = {{month}})
         zero_pad_hive_partitions = is_feature_flag_enabled_by_schema(
             self.schema, OCP_HIVE_ZERO_PAD_PARTITIONS_FLAG, dev_fallback=True
         )
+        # COST-8696: preserve the request (and its cost) of PVCs that no pod
+        # mounted on a given day. The legacy path divides by max(node_count),
+        # which is NULL for those volumes and zeroes request and usage downstream.
+        unmounted_pvc_request_pricing = is_feature_flag_enabled_by_schema(
+            self.schema, OCP_UNMOUNTED_PVC_REQUEST_PRICING_FLAG, dev_fallback=True
+        )
         self.delete_ocp_hive_partition_by_day(days_for_delete, source, year, month)
 
         sql = pkgutil.get_data(
@@ -695,6 +702,7 @@ AND (month = {{month_no_zero}} OR month = {{month}})
             "days": days_for_read,
             "storage_exists": storage_exists,
             "zero_pad_hive_partitions": zero_pad_hive_partitions,
+            "unmounted_pvc_request_pricing": unmounted_pvc_request_pricing,
         }
 
         try:

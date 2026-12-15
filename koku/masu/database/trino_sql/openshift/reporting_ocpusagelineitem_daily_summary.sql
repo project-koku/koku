@@ -423,8 +423,15 @@ FROM (
         max(sli.persistentvolumeclaim_capacity_bytes) as persistentvolumeclaim_capacity_bytes,
         sum(sli.persistentvolumeclaim_capacity_byte_seconds) as persistentvolumeclaim_capacity_byte_seconds,
         -- Divide volume usage and requests by the number of nodes that volume is mounted on
+        {%- if unmounted_pvc_request_pricing %}
+        -- COST-8696: a volume with no mounted pod has no node_count; divide by
+        -- one so its request stays priceable instead of becoming NULL (and zero).
+        sum(sli.volume_request_storage_byte_seconds) / COALESCE(max(nc.node_count), 1) as volume_request_storage_byte_seconds,
+        sum(sli.persistentvolumeclaim_usage_byte_seconds) / COALESCE(max(nc.node_count), 1) as persistentvolumeclaim_usage_byte_seconds
+        {%- else %}
         sum(sli.volume_request_storage_byte_seconds) / max(nc.node_count) as volume_request_storage_byte_seconds,
         sum(sli.persistentvolumeclaim_usage_byte_seconds) / max(nc.node_count) as persistentvolumeclaim_usage_byte_seconds
+        {%- endif %}
     FROM hive.{{schema | sqlsafe}}.openshift_storage_usage_line_items_daily sli
     CROSS JOIN cte_pg_enabled_keys AS pek
     LEFT JOIN cte_volume_nodes as vn
