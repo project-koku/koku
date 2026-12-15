@@ -1,0 +1,86 @@
+name: Release koku-onprem
+
+on:
+  workflow_dispatch:
+  push:
+    # Match koku-service-operator releases and exclude Koku's r.* releases.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ${{ github.event_name == 'workflow_dispatch' && 'quay.io/dnakabaa/koku' || 'quay.io/project-koku/koku-onprem' }}
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman python3-yaml
+
+      - name: Build native image
+        env:
+          ARCHIVE_DIR: ${{ runner.temp }}
+        run: .github/scripts/build-koku-onprem.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: koku-onprem-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: koku-onprem-*
+          merge-multiple: true
+
+      - name: Assemble multi-architecture image
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          sudo podman manifest create localhost/koku-onprem
+          for arch in amd64 arm64; do
+            sudo podman load --input "$arch.tar"
+            image="localhost/koku-onprem:$arch"
+            test "$(sudo podman image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$arch"
+            sudo podman manifest add localhost/koku-onprem "containers-storage:$image"
+          done
+
+      - name: Publish to Quay
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && format('onprem-test-{0}-{1}', github.run_id, github.run_attempt) || github.ref_name }}
+          QUAY_USER: ${{ secrets[github.event_name == 'workflow_dispatch' && 'QUAY_TEST_USER' || 'QUAY_USER'] }}
+          QUAY_TOKEN: ${{ secrets[github.event_name == 'workflow_dispatch' && 'QUAY_TEST_TOKEN' || 'QUAY_TOKEN'] }}
+        run: |
+          echo "$QUAY_TOKEN" | sudo podman login quay.io --username "$QUAY_USER" --password-stdin
+          sudo podman manifest push --all localhost/koku-onprem "docker://$IMAGE:$TAG"
