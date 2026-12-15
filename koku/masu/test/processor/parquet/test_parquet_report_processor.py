@@ -778,6 +778,35 @@ class TestParquetReportProcessor(MasuTestCase):
             "ManifestId": str(self.ocp_manifest_id),
             "ReportDateStart": "2023-01-01",
             "ReportNumHours": "2",
+        }
+        report_processor = ParquetReportProcessor(
+            schema_name=self.schema,
+            report_path=filename,
+            provider_uuid=self.ocp_provider_uuid,
+            provider_type=Provider.PROVIDER_OCP,
+            manifest_id=self.ocp_manifest_id,
+            context={
+                "tracing_id": self.tracing_id,
+                "start_date": self.today,
+                "ocp_files_to_process": {
+                    filename.stem: {
+                        "meta_reportdatestart": expected_meta["ReportDateStart"],
+                        "meta_reportnumhours": expected_meta["ReportNumHours"],
+                    }
+                },
+            },
+        )
+        meta = report_processor.get_metadata(filename.stem)
+        self.assertDictEqual(meta, expected_meta)
+
+    @override_settings(ONPREM=True)
+    @patch("masu.processor._tasks.process.CostUsageReportStatus.objects")
+    def test_get_metadata_ocp_onprem_includes_source_file(self, mock_stats):
+        filename = Path("pod_usage.count.csv")
+        expected_meta = {
+            "ManifestId": str(self.ocp_manifest_id),
+            "ReportDateStart": "2023-01-01",
+            "ReportNumHours": "2",
             "SourceFile": filename.stem,
         }
         report_processor = ParquetReportProcessor(
@@ -1068,7 +1097,6 @@ class TestParquetReportProcessor(MasuTestCase):
 
     @override_settings(ONPREM=True)
     @patch("masu.processor.parquet.parquet_report_processor.get_path_prefix", return_value="path")
-    @patch("masu.processor.parquet.parquet_report_processor.is_ocp_self_hosted_source_file_replace_enabled")
     @patch.object(ParquetReportProcessor, "convert_csv_to_parquet", return_value=("base", [], [], True))
     @patch.object(ParquetReportProcessor, "handle_daily_frames_postgres")
     @patch.object(ParquetReportProcessor, "_delete_old_data")
@@ -1083,11 +1111,9 @@ class TestParquetReportProcessor(MasuTestCase):
         mock_delete_old,
         mock_daily,
         mock_convert,
-        mock_flag,
         _mock_path,
     ):
         """On-prem OCP convert loop deletes by source_file before hour delete/write."""
-        mock_flag.return_value = True
         mock_report_type.return_value = "pod_usage"
         stem0 = f"pod_usage.2024-01-15.{self.ocp_manifest_id}.0"
         stem1 = f"pod_usage.2024-01-15.{self.ocp_manifest_id}.1"
@@ -1121,49 +1147,3 @@ class TestParquetReportProcessor(MasuTestCase):
             [call.args[0] for call in mock_delete_same.call_args_list],
             [file0, file1],
         )
-
-    @override_settings(ONPREM=True)
-    @patch("masu.processor.parquet.parquet_report_processor.get_path_prefix", return_value="path")
-    @patch("masu.processor.parquet.parquet_report_processor.is_ocp_self_hosted_source_file_replace_enabled")
-    @patch.object(ParquetReportProcessor, "convert_csv_to_parquet", return_value=("base", [], [], True))
-    @patch.object(ParquetReportProcessor, "handle_daily_frames_postgres")
-    @patch.object(ParquetReportProcessor, "_delete_old_data")
-    @patch.object(ParquetReportProcessor, "_delete_same_source_file_postgres")
-    @patch.object(ParquetReportProcessor, "report_type", new_callable=PropertyMock)
-    @patch.object(ParquetReportProcessor, "file_list", new_callable=PropertyMock)
-    def test_convert_to_parquet_onprem_skips_source_file_delete_when_flag_off(
-        self,
-        mock_file_list,
-        mock_report_type,
-        mock_delete_same,
-        mock_delete_old,
-        mock_daily,
-        mock_convert,
-        mock_flag,
-        _mock_path,
-    ):
-        """Flag off keeps legacy on-prem path (no same-stem delete)."""
-        mock_flag.return_value = False
-        mock_report_type.return_value = "pod_usage"
-        stem = f"pod_usage.2024-01-15.{self.ocp_manifest_id}.0"
-        file0 = Path(f"{stem}.csv")
-        mock_file_list.return_value = [file0]
-
-        report_processor = ParquetReportProcessor(
-            schema_name=self.schema,
-            report_path=file0,
-            provider_uuid=self.ocp_provider_uuid,
-            provider_type=Provider.PROVIDER_OCP,
-            manifest_id=self.ocp_manifest_id,
-            context={
-                "start_date": self.today,
-                "tracing_id": "test-123",
-                "ocp_files_to_process": {
-                    stem: {"meta_reportdatestart": "2024-01-15", "meta_reportnumhours": "24"},
-                },
-            },
-        )
-        report_processor.convert_to_parquet()
-
-        mock_delete_same.assert_not_called()
-        mock_delete_old.assert_called_once_with(file0)

@@ -21,7 +21,6 @@ from api.provider.models import Provider
 from api.utils import DateHelper
 from masu.config import Config
 from masu.database.report_manifest_db_accessor import ReportManifestDBAccessor
-from masu.processor import is_ocp_self_hosted_source_file_replace_enabled
 from masu.processor.aws.aws_report_parquet_processor import AWSReportParquetProcessor
 from masu.processor.azure.azure_report_parquet_processor import AzureReportParquetProcessor
 from masu.processor.gcp.gcp_report_parquet_processor import GCPReportParquetProcessor
@@ -396,12 +395,8 @@ class ParquetReportProcessor:
                 self.start_date = self.ocp_files_to_process[csv_filename.stem]["meta_reportdatestart"]
 
             # Same-CSV-part replace must run every file (outside parquet_cleared
-            # tracker, which strips the size-split counter).
-            if (
-                isOnPrem
-                and self.provider_type == Provider.PROVIDER_OCP
-                and is_ocp_self_hosted_source_file_replace_enabled(self.schema_name)
-            ):
+            # tracker, which strips the size-split counter). Always on for on-prem.
+            if isOnPrem and self.provider_type == Provider.PROVIDER_OCP:
                 self._delete_same_source_file_postgres(Path(csv_filename))
 
             self._delete_old_data(Path(csv_filename))
@@ -622,7 +617,10 @@ class ParquetReportProcessor:
         if self._provider_type == Provider.PROVIDER_OCP:
             metadata["ReportDateStart"] = self.ocp_files_to_process[filename]["meta_reportdatestart"]
             metadata["ReportNumHours"] = self.ocp_files_to_process[filename]["meta_reportnumhours"]
-            metadata["SourceFile"] = filename
+            # On-prem Postgres writer only; keep out of SaaS S3 object metadata
+            # (botocore rejects non-ASCII metadata values).
+            if settings.ONPREM:
+                metadata["SourceFile"] = filename
         return metadata
 
     def get_metadata_kv(self, filename) -> tuple[str, str]:
