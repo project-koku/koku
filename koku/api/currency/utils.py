@@ -118,7 +118,14 @@ def required_targets_for_enablement():
 
 
 def currency_conversion_ready(code):
-    """True when enabling ``code`` can succeed without dynamic market rates."""
+    """True when enabling ``code`` can succeed without dynamic market rates.
+
+    Offline readiness requires *bidirectional* coverage with each required
+    target: ``code → target`` (costs denominated in the new currency can render
+    in the system/display currency) and ``target → code`` (existing costs in the
+    system/display currency can render when the new currency is selected).
+    Static rates are directional and do not auto-create a reverse pair.
+    """
     code = code.upper()
     if dynamic_fx_available():
         return True
@@ -128,6 +135,8 @@ def currency_conversion_ready(code):
         if target == code:
             continue
         if not conversion_coverage(code, target, retention_start, end_month):
+            return False
+        if not conversion_coverage(target, code, retention_start, end_month):
             return False
     return True
 
@@ -139,7 +148,8 @@ def enablement_blocked_detail(code):
     target_phrase = " and ".join(targets) if targets else KOKU_DEFAULT_CURRENCY
     return (
         f"Cannot enable {code} without static exchange rates from {code} to "
-        f"{target_phrase} {_OFFLINE_STATIC_COVERAGE_PERIOD}. Create static rates via "
+        f"{target_phrase} and from {target_phrase} to {code} "
+        f"{_OFFLINE_STATIC_COVERAGE_PERIOD}. Create static rates via "
         f"/settings/currency/static-rates/ then retry."
     )
 
@@ -151,7 +161,8 @@ def denomination_blocked_detail(code):
     target_phrase = " and ".join(targets) if targets else KOKU_DEFAULT_CURRENCY
     return (
         f"Cannot use {code} without static exchange rates from {code} to "
-        f"{target_phrase} {_OFFLINE_STATIC_COVERAGE_PERIOD}. Create static rates via "
+        f"{target_phrase} and from {target_phrase} to {code} "
+        f"{_OFFLINE_STATIC_COVERAGE_PERIOD}. Create static rates via "
         f"/settings/currency/static-rates/ then retry."
     )
 

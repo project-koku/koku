@@ -21,10 +21,12 @@ when it is enabled for the tenant.
   billing data** (AWS, Azure, GCP) are **auto-enabled** after those providers’
   summary tables are updated for the processed date window.
 - When `CURRENCY_URL` is not configured, manual enablement is allowed only when
-  the currency has a **direct** conversion path to the system default currency
-  and the account display currency across the tenant retention window through
-  the **next month**. Coverage may come from persisted monthly exchange rates
-  and/or month-aligned static exchange-rate windows.
+  the currency has a **direct bidirectional** conversion path with the system
+  default currency and the account display currency across the tenant retention
+  window through the **next month** (`code → target` and `target → code`).
+  Coverage may come from persisted monthly exchange rates and/or month-aligned
+  static exchange-rate windows. Static rates are directional and do not
+  auto-create a reverse pair, so both directions must be configured explicitly.
 - Presence of the currency in the tenant’s enabled set means “enabled”.
 - At least one currency must remain enabled.
 - Market discovery alone does **not** auto-enable currencies for the dropdown.
@@ -161,9 +163,9 @@ while still used by cloud billing).
 
 When dynamic FX is unavailable, denomination-bearing APIs also enforce the same
 offline readiness rule before accepting a currency. Today that includes cost
-model create/update and price list create/update. Their validation requires the
-currency to be directly convertible to the system default and account display
-currencies across the retained reporting window through the next month.
+model create/update and price list create/update. Their validation requires
+bidirectional coverage with the system default and account display currencies
+across the retained reporting window through the next month.
 
 ---
 

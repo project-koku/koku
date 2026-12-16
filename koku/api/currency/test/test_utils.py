@@ -203,9 +203,58 @@ class CurrencyUtilsTest(IamTestCase):
             UserSettings.objects.create(settings={"currency": "GBP"})
 
             self.assertEqual(required_targets_for_enablement(), {"USD", "GBP"})
+            # Bidirectional checks: forward then reverse per target. Fail on the
+            # first reverse so both required targets are not necessarily visited.
             with patch("api.currency.utils.conversion_coverage", side_effect=[True, False]) as mock_coverage:
                 self.assertFalse(currency_conversion_ready("EUR"))
             self.assertEqual(mock_coverage.call_count, 2)
-            called_targets = {call.args[1] for call in mock_coverage.call_args_list}
-            self.assertEqual(called_targets, {"USD", "GBP"})
-            self.assertIn("GBP", enablement_blocked_detail("EUR"))
+            first_forward = mock_coverage.call_args_list[0].args
+            first_reverse = mock_coverage.call_args_list[1].args
+            self.assertEqual(first_forward[0], "EUR")
+            self.assertIn(first_forward[1], {"USD", "GBP"})
+            self.assertEqual(first_reverse[0], first_forward[1])
+            self.assertEqual(first_reverse[1], "EUR")
+            detail = enablement_blocked_detail("EUR")
+            self.assertIn("GBP", detail)
+            self.assertIn("from EUR to GBP and USD", detail)
+            self.assertIn("from GBP and USD to EUR", detail)
+
+    @override_settings(CURRENCY_URL="")
+    def test_currency_conversion_ready_requires_reverse_coverage(self):
+        """Forward-only static coverage is not enough to enable offline."""
+        import calendar
+
+        from dateutil.relativedelta import relativedelta
+
+        from api.utils import DateHelper
+        from api.utils import materialized_view_month_start
+        from api.utils import to_date
+
+        date_helper = DateHelper()
+        retention_start = to_date(materialized_view_month_start(schema_name=self.schema_name))
+        horizon_end = date_helper.this_month_start.date() + relativedelta(months=1)
+        coverage_end = horizon_end.replace(day=calendar.monthrange(horizon_end.year, horizon_end.month)[1])
+
+        with schema_context(self.schema_name):
+            EnabledCurrency.objects.all().delete()
+            EnabledCurrency.objects.create(currency_code="USD")
+            MonthlyExchangeRate.objects.filter(Q(base_currency="AED") | Q(target_currency="AED")).delete()
+            StaticExchangeRate.objects.filter(Q(base_currency="AED") | Q(target_currency="AED")).delete()
+
+            StaticExchangeRate.objects.create(
+                base_currency="AED",
+                target_currency="USD",
+                exchange_rate=Decimal("0.27"),
+                start_date=retention_start,
+                end_date=coverage_end,
+            )
+            self.assertFalse(currency_conversion_ready("AED"))
+
+            StaticExchangeRate.objects.create(
+                base_currency="USD",
+                target_currency="AED",
+                exchange_rate=Decimal("3.67"),
+                start_date=retention_start,
+                end_date=coverage_end,
+            )
+            self.assertTrue(currency_conversion_ready("AED"))
