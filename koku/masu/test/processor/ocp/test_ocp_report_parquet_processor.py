@@ -168,6 +168,46 @@ class OCPReportProcessorParquetTest(MasuTestCase):
         self.assertEqual(check_sql.kwargs.get("manifestid"), str(self.manifest_id))
         self.assertEqual(check_sql.kwargs.get("reportnumhours"), 24)
 
+    @patch("koku.reportdb_accessor.get_report_db_accessor")
+    def test_delete_by_source_file_postgres(self, mock_get_accessor):
+        """delete_by_source_file_postgres deletes matching stem from raw and daily tables."""
+        mock_accessor = mock_get_accessor.return_value
+        mock_conn = mock_accessor.connect.return_value.__enter__.return_value
+        mock_cursor = mock_conn.cursor.return_value.__enter__.return_value
+        mock_cursor.rowcount = 3
+        # Both tables exist
+        mock_cursor.fetchone.side_effect = [(1,), (1,)]
+        mock_accessor.get_delete_day_by_source_file_sql.return_value = ("DELETE ...", ("p1", "p2", "p3", "p4", "p5"))
+
+        stem = f"pod_usage.2024-01-15.{self.manifest_id}.0"
+        self.processor.delete_by_source_file_postgres(self.start_date, stem)
+
+        self.assertEqual(mock_accessor.get_delete_day_by_source_file_sql.call_count, 2)
+        first_call = mock_accessor.get_delete_day_by_source_file_sql.call_args_list[0]
+        self.assertEqual(first_call.args[6], stem)
+        # Each existing table: check execute(sql) then delete execute(sql, params)
+        parameterized = [call for call in mock_cursor.execute.call_args_list if len(call.args) >= 2]
+        self.assertEqual(len(parameterized), 2)
+        self.assertEqual(parameterized[0].args[1], ("p1", "p2", "p3", "p4", "p5"))
+
+    @patch("koku.reportdb_accessor.get_report_db_accessor")
+    def test_delete_by_source_file_postgres_skips_empty_stem(self, mock_get_accessor):
+        """Empty source_file must not issue deletes."""
+        self.processor.delete_by_source_file_postgres(self.start_date, "")
+        mock_get_accessor.assert_not_called()
+
+    @patch("koku.reportdb_accessor.get_report_db_accessor")
+    def test_delete_by_source_file_postgres_skips_missing_tables(self, mock_get_accessor):
+        """Tables that do not exist are skipped without delete SQL."""
+        mock_accessor = mock_get_accessor.return_value
+        mock_conn = mock_accessor.connect.return_value.__enter__.return_value
+        mock_cursor = mock_conn.cursor.return_value.__enter__.return_value
+        mock_cursor.fetchone.side_effect = [None, None]
+
+        self.processor.delete_by_source_file_postgres(self.start_date, f"pod_usage.2024-01-15.{self.manifest_id}.0")
+
+        mock_accessor.get_delete_day_by_source_file_sql.assert_not_called()
+
     def test_is_daily_flag(self):
         """Test that _is_daily is set correctly based on s3_path."""
         # Non-daily path
@@ -211,7 +251,11 @@ class OCPReportProcessorParquetTest(MasuTestCase):
         )
 
         data_frame = pd.DataFrame({"col1": [1, 2], "interval_start": pd.to_datetime(["2024-01-15", "2024-01-15"])})
-        metadata = {"ReportNumHours": 24, "ManifestId": "999"}
+        metadata = {
+            "ReportNumHours": 24,
+            "ManifestId": "999",
+            "SourceFile": "pod_usage.2024-01-15.999.0",
+        }
 
         with patch("pandas.DataFrame.to_sql") as mock_to_sql:
             processor.write_to_self_hosted_table(data_frame, metadata)
@@ -220,6 +264,8 @@ class OCPReportProcessorParquetTest(MasuTestCase):
             self.assertIn("reportnumhours", data_frame.columns)
             self.assertIn("manifestid", data_frame.columns)
             self.assertEqual(data_frame["manifestid"].iloc[0], "999")
+            self.assertIn("source_file", data_frame.columns)
+            self.assertEqual(data_frame["source_file"].iloc[0], "pod_usage.2024-01-15.999.0")
             self.assertIn("year", data_frame.columns)
             self.assertIn("month", data_frame.columns)
             self.assertIn("source", data_frame.columns)
