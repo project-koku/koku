@@ -194,8 +194,8 @@ class CurrencyUtilsTest(IamTestCase):
                 self.assertFalse(conversion_coverage("NOK", "USD", retention, month))
 
     @override_settings(CURRENCY_URL="")
-    def test_currency_conversion_ready_requires_display_currency_target(self):
-        """Offline readiness requires coverage to the account display currency as a second target."""
+    def test_currency_conversion_ready_checks_all_targets_bidirectionally(self):
+        """Success path visits forward and reverse coverage for every required target."""
         from reporting.user_settings.models import UserSettings
 
         with schema_context(self.schema_name):
@@ -203,8 +203,46 @@ class CurrencyUtilsTest(IamTestCase):
             UserSettings.objects.create(settings={"currency": "GBP"})
 
             self.assertEqual(required_targets_for_enablement(), {"USD", "GBP"})
-            # Bidirectional checks: forward then reverse per target. Fail on the
-            # first reverse so both required targets are not necessarily visited.
+            with patch("api.currency.utils.conversion_coverage", return_value=True) as mock_coverage:
+                self.assertTrue(currency_conversion_ready("EUR"))
+            self.assertEqual(mock_coverage.call_count, 4)
+            called_pairs = {(call.args[0], call.args[1]) for call in mock_coverage.call_args_list}
+            self.assertEqual(
+                called_pairs,
+                {("EUR", "USD"), ("USD", "EUR"), ("EUR", "GBP"), ("GBP", "EUR")},
+            )
+            detail = enablement_blocked_detail("EUR")
+            self.assertIn("GBP", detail)
+            self.assertIn("from EUR to GBP and USD", detail)
+            self.assertIn("from GBP and USD to EUR", detail)
+
+    @override_settings(CURRENCY_URL="")
+    def test_currency_conversion_ready_fails_when_display_currency_uncovered(self):
+        """USD coverage alone is not enough when the account display currency differs."""
+        from reporting.user_settings.models import UserSettings
+
+        def coverage(base, target, *_args):
+            return {base, target} == {"EUR", "USD"}
+
+        with schema_context(self.schema_name):
+            UserSettings.objects.all().delete()
+            UserSettings.objects.create(settings={"currency": "GBP"})
+
+            with patch("api.currency.utils.conversion_coverage", side_effect=coverage) as mock_coverage:
+                self.assertFalse(currency_conversion_ready("EUR"))
+            called_pairs = {(call.args[0], call.args[1]) for call in mock_coverage.call_args_list}
+            self.assertTrue(called_pairs & {("EUR", "GBP"), ("GBP", "EUR")})
+            self.assertTrue(called_pairs <= {("EUR", "USD"), ("USD", "EUR"), ("EUR", "GBP"), ("GBP", "EUR")})
+
+    @override_settings(CURRENCY_URL="")
+    def test_currency_conversion_ready_short_circuits_on_first_reverse_gap(self):
+        """Bidirectional checks stop after the first failing reverse coverage call."""
+        from reporting.user_settings.models import UserSettings
+
+        with schema_context(self.schema_name):
+            UserSettings.objects.all().delete()
+            UserSettings.objects.create(settings={"currency": "GBP"})
+
             with patch("api.currency.utils.conversion_coverage", side_effect=[True, False]) as mock_coverage:
                 self.assertFalse(currency_conversion_ready("EUR"))
             self.assertEqual(mock_coverage.call_count, 2)
@@ -214,10 +252,6 @@ class CurrencyUtilsTest(IamTestCase):
             self.assertIn(first_forward[1], {"USD", "GBP"})
             self.assertEqual(first_reverse[0], first_forward[1])
             self.assertEqual(first_reverse[1], "EUR")
-            detail = enablement_blocked_detail("EUR")
-            self.assertIn("GBP", detail)
-            self.assertIn("from EUR to GBP and USD", detail)
-            self.assertIn("from GBP and USD to EUR", detail)
 
     @override_settings(CURRENCY_URL="")
     def test_currency_conversion_ready_requires_reverse_coverage(self):
