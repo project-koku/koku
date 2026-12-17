@@ -2479,11 +2479,14 @@ class OCPReportDBAccessorTest(MasuTestCase):
             # no default_rate — this is the case that previously caused rows to vanish
         }
 
-        rendered_sql, _ = JinjaSql(param_style="named").prepare_query(sql_template, params)
+        rendered_sql, bindings = JinjaSql(param_style="named").prepare_query(sql_template, params)
 
-        # gpu.gpu_model_name = 'A100' must appear exactly once: in the CASE WHEN expression.
-        # Any additional occurrence means the restrictive WHERE filter was not removed.
-        self.assertEqual(rendered_sql.count("gpu.gpu_model_name = 'A100'"), 1)
+        # Only the allocated CASE compares gpu_model_name. A WHERE comparison would drop unmatched rows.
+        self.assertEqual(rendered_sql.count("gpu.gpu_model_name = "), 1)
+        self.assertIn("WHEN gpu.gpu_model_name = :value_", rendered_sql)
+        self.assertIn("WHEN hrs.model = :value_", rendered_sql)
+        self.assertEqual(list(bindings.values()).count("A100"), 2)
+        self.assertEqual(list(bindings.values()).count("nvidia"), 2)
         # The CASE must fall back to 0 for unmatched models (ELSE 0)
         self.assertIn("ELSE 0", rendered_sql)
 
@@ -2516,10 +2519,14 @@ class OCPReportDBAccessorTest(MasuTestCase):
             "value_rates": {"A100": 5000},
         }
 
-        rendered_sql, _ = JinjaSql(param_style="named").prepare_query(sql_template, params)
+        rendered_sql, bindings = JinjaSql(param_style="named").prepare_query(sql_template, params)
 
-        # gpu.gpu_model_name = 'A100' must appear exactly once: in the CASE WHEN expression.
-        self.assertEqual(rendered_sql.count("gpu.gpu_model_name = 'A100'"), 1)
+        # Only the allocated CASE compares gpu_model_name. A WHERE comparison would drop unmatched rows.
+        self.assertEqual(rendered_sql.count("gpu.gpu_model_name = "), 1)
+        self.assertIn("WHEN gpu.gpu_model_name = :value_", rendered_sql)
+        self.assertIn("WHEN hrs.model = :value_", rendered_sql)
+        self.assertEqual(list(bindings.values()).count("A100"), 2)
+        self.assertEqual(list(bindings.values()).count("nvidia"), 2)
         # The CASE must fall back to 0 for unmatched models (ELSE 0)
         self.assertIn("ELSE 0", rendered_sql)
 
