@@ -1321,11 +1321,41 @@ class EnabledCurrencyViewTest(IamTestCase):
             self.assertIn("static exchange rates", response.data["errors"][0]["detail"])
 
     @override_settings(CURRENCY_URL="")
-    def test_enable_currency_allowed_with_static_rate_coverage(self):
-        """Enable succeeds offline when static rates cover required targets."""
+    def test_enable_currency_blocked_with_forward_only_static_coverage(self):
+        """Forward-only static coverage is not enough to enable offline (COST-8669)."""
+        from dateutil.relativedelta import relativedelta
+
         from api.utils import materialized_view_month_start
         from api.utils import to_date
+
+        date_helper = DateHelper()
+        retention_start = to_date(materialized_view_month_start(schema_name=self.schema_name))
+        next_month = date_helper.this_month_start.date() + relativedelta(months=1)
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            MonthlyExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            forward = StaticExchangeRate.objects.create(
+                base_currency="EUR",
+                target_currency="USD",
+                exchange_rate=Decimal("1.08"),
+                start_date=retention_start,
+                end_date=_month_end(next_month),
+            )
+            upsert_static_monthly_rates(forward)
+            response = self.client.post(self._url("EUR"), **self.headers)
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertFalse(EnabledCurrency.objects.filter(currency_code="EUR").exists())
+            detail = response.data["errors"][0]["detail"]
+            self.assertIn("from EUR to USD", detail)
+            self.assertIn("from USD to EUR", detail)
+
+    @override_settings(CURRENCY_URL="")
+    def test_enable_currency_allowed_with_static_rate_coverage(self):
+        """Enable succeeds offline when static rates cover required targets both ways."""
         from dateutil.relativedelta import relativedelta
+
+        from api.utils import materialized_view_month_start
+        from api.utils import to_date
 
         date_helper = DateHelper()
         current_month = date_helper.this_month_start.date()
@@ -1333,14 +1363,22 @@ class EnabledCurrencyViewTest(IamTestCase):
         next_month = date_helper.this_month_start.date() + relativedelta(months=1)
         with tenant_context(self.tenant):
             EnabledCurrency.objects.create(currency_code="USD")
-            static_rate = StaticExchangeRate.objects.create(
+            forward = StaticExchangeRate.objects.create(
                 base_currency="EUR",
                 target_currency="USD",
                 exchange_rate=Decimal("1.08"),
                 start_date=retention_start,
                 end_date=_month_end(next_month),
             )
-            upsert_static_monthly_rates(static_rate)
+            reverse_rate = StaticExchangeRate.objects.create(
+                base_currency="USD",
+                target_currency="EUR",
+                exchange_rate=Decimal("0.93"),
+                start_date=retention_start,
+                end_date=_month_end(next_month),
+            )
+            upsert_static_monthly_rates(forward)
+            upsert_static_monthly_rates(reverse_rate)
             response = self.client.post(self._url("EUR"), **self.headers)
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             self.assertTrue(EnabledCurrency.objects.filter(currency_code="EUR").exists())
@@ -1352,6 +1390,13 @@ class EnabledCurrencyViewTest(IamTestCase):
                 )
                 self.assertEqual(mer.exchange_rate, Decimal("1.08"))
                 self.assertEqual(mer.rate_type, RateType.STATIC)
+                reverse_mer = MonthlyExchangeRate.objects.get(
+                    effective_date=month_start,
+                    base_currency="USD",
+                    target_currency="EUR",
+                )
+                self.assertEqual(reverse_mer.exchange_rate, Decimal("0.93"))
+                self.assertEqual(reverse_mer.rate_type, RateType.STATIC)
 
     @override_settings(CURRENCY_URL="")
     def test_enable_currency_returns_200_when_already_enabled_without_rate_side_effects(self):

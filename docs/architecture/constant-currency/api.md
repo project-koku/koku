@@ -197,17 +197,19 @@ Enable a **current tender** ISO 4217 currency for the tenant (not in
 
 **Success:** `200` with empty body.
 
-**When `CURRENCY_URL` is not configured:** enablement requires direct
-conversion coverage from `{code}` to the system default currency and account
-display currency across the retained reporting window through the **next
-month**. Coverage may come from stored monthly rates and/or month-aligned
-static exchange-rate windows. Otherwise `400`:
+**When `CURRENCY_URL` is not configured:** enablement requires **bidirectional**
+direct conversion coverage between `{code}` and the system default currency
+(and account display currency, when different) across the retained reporting
+window through the **next month** — both `{code} → target` and
+`target → {code}`. Coverage may come from stored monthly rates and/or
+month-aligned static exchange-rate windows. Static rates are directional and
+do not auto-create a reverse pair. Otherwise `400`:
 
 ```json
 {
   "errors": [
     {
-      "detail": "Cannot enable EUR without static exchange rates from EUR to USD across the retained reporting window through the next month. Create static rates via /settings/currency/static-rates/ then retry.",
+      "detail": "Cannot enable EUR without static exchange rates from EUR to USD and from USD to EUR across the retained reporting window through the next month. Create static rates via /settings/currency/static-rates/ then retry.",
       "source": "currency",
       "status": 400
     }
@@ -378,11 +380,12 @@ currency also require offline conversion readiness:
 - cost model create/update
 - price list create/update
 
-Those validations use the same target set as currency enablement (system
-default currency plus account display currency) and the same coverage horizon:
-the retained reporting window through the next month. Validation errors direct
-administrators to create static exchange rates via
-`/settings/currency/static-rates/` or configure dynamic FX.
+Those validations use the same bidirectional readiness rule as currency
+enablement (system default currency plus account display currency, both
+directions) and the same coverage horizon: the retained reporting window
+through the next month. Validation errors direct administrators to create
+static exchange rates via `/settings/currency/static-rates/` or configure
+dynamic FX.
 
 ---
 
