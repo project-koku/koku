@@ -95,6 +95,22 @@ APPLY_TAG_MAPPINGS_TASK = "masu.processor.tasks.apply_tag_mappings"
 UPDATE_OPENSHIFT_ON_CLOUD_TASK = "masu.processor.tasks.update_openshift_on_cloud"
 
 
+def _summary_queue_class(queue_name):
+    """Return the bounded queue class label used for summary requeue metrics."""
+    queue_name = getattr(queue_name, "value", queue_name)
+    queue_name = str(queue_name or "")
+    if queue_name.endswith("_penalty"):
+        return "penalty"
+    if queue_name.endswith("_xl"):
+        return "xl"
+    return "default"
+
+
+def _summary_queue_name(queue_name):
+    """Return the concrete queue name for summary requeue telemetry."""
+    return str(getattr(queue_name, "value", queue_name) or "")
+
+
 def deduplicate_summary_reports(reports_to_summarize, manifest_list):
     """Take a list of reports to summarize and deduplicate them."""
     reports_by_source = defaultdict(list)
@@ -977,7 +993,7 @@ def update_summary_tables(  # noqa: C901
         ocp_on_cloud = False
 
     worker_stats.REPORT_SUMMARY_ATTEMPTS_COUNTER.labels(provider_type=provider_type).inc()
-    task_name = "masu.processor.tasks.update_summary_tables"
+    task_name = UPDATE_SUMMARY_TABLES_TASK
     if isinstance(start_date, str):
         cache_arg_date = start_date[:-3]  # Strip days from string
     else:
@@ -998,11 +1014,27 @@ def update_summary_tables(  # noqa: C901
         if is_large_customer_rate_limited:
             rate_limited = rate_limit_tasks(task_name, schema)
 
-        if rate_limited or worker_cache.single_task_is_running(task_name, cache_args):
-            msg = f"Task {task_name} already running for {cache_args}. Requeuing."
-            if rate_limited:
-                msg = f"Schema {schema} is currently rate limited. Requeuing."
-            LOG.info(log_json(tracing_id, msg=msg))
+        duplicate_running = False
+        if not rate_limited:
+            duplicate_running = worker_cache.single_task_is_running(task_name, cache_args)
+        if rate_limited or duplicate_running:
+            requeue_reason = "rate_limited" if rate_limited else "duplicate"
+            requeue_queue = queue_name or fallback_update_summary_tables_queue
+            queue_class = _summary_queue_class(requeue_queue)
+            requeue_queue_name = _summary_queue_name(requeue_queue)
+            worker_stats.SUMMARY_TASK_REQUEUES_TOTAL.labels(reason=requeue_reason, queue_class=queue_class).inc()
+            LOG.info(
+                log_json(
+                    tracing_id,
+                    msg="summary task requeued",
+                    context=context,
+                    task_name=task_name,
+                    requeue_reason=requeue_reason,
+                    queue=requeue_queue_name,
+                    queue_class=queue_class,
+                    cache_month=cache_arg_date,
+                )
+            )
             update_summary_tables.s(
                 schema,
                 provider_type,
