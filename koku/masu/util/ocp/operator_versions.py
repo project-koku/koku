@@ -15,6 +15,7 @@ from packaging.version import Version
 
 OPERATOR_RELEASES = [
     # (version, downstream_commit, upstream_commit)
+    ("4.6.0", "a94f1d1f4426236095fa8d1c7e686a6bb4300821", "735eacd67c8751a0e91d65f3b64703636a4d71f9"),
     ("4.5.2", "bda03a2fa20168c64625680c53ff085de6e328f4", None),
     ("4.5.1", "62abdab596fdbb571aa3f0fb2b08ef9f65b5982a", None),
     ("4.5.0", "1651e9941aa5fc3eb594907e00f26f0a5f7b903e", "0943487377d838b5beddbbf2f47888b116ee059e"),
