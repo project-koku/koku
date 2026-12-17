@@ -354,6 +354,24 @@ class OnPremUploadTests(TestCase):
         self.assertTrue(any("path" in member.pax_headers for member in members))
         self.assert_wire_response(self.post_archive(stream.getvalue()), 202)
 
+    def test_pax_numeric_uid_gid_are_accepted(self):
+        # OpenShift IQE pods run as UIDs that do not fit in USTAR, so Python's
+        # tarfile emits PAX uid/gid records. Those do not change names or content.
+        usage = b"namespace,usage\nexample,1\n"
+        archive = finish_archive(
+            tar_entry(
+                "usage.csv",
+                usage,
+                pax={"uid": "1000830000", "gid": "1000830000", "mtime": "1797514239.4343805"},
+            ),
+            tar_entry(
+                "manifest.json",
+                json.dumps({"uuid": str(uuid4()), "cluster_id": CLUSTER, "date": "2026-12-01T00:00:00Z"}).encode(),
+                pax={"uid": "1000830000", "gid": "1000830000", "mtime": "1797514239.4343805"},
+            ),
+        )
+        self.assert_wire_response(self.post_archive(archive), 202)
+
     def test_unsafe_tar_metadata_is_rejected(self):
         manifest = manifest_entry()
         root = tar_entry("", member_type=tarfile.DIRTYPE)

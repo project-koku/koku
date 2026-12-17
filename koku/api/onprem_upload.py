@@ -43,11 +43,14 @@ PROBE_MAX_BYTES = 16 * 1024
 TAR_BLOCK = bytes(tarfile.BLOCKSIZE)
 # Each counted tar member may add its header, body padding, and one PAX header and body block.
 TAR_MEMBER_OVERHEAD = 4 * tarfile.BLOCKSIZE
-# Python's tarfile writes these PAX records for flat report archives. Other records can
-# change a member's size, type, link target, owner, or header decoding, so they are rejected.
-PAX_KEYS = frozenset(("atime", "ctime", "mtime", "path"))
+# Python's tarfile writes these PAX records for flat report archives. uid/gid are
+# emitted when the process UID does not fit in USTAR (OpenShift arbitrary UIDs).
+# Other records can change a member's size, type, link target, owner name, or
+# header decoding, so they are rejected.
+PAX_KEYS = frozenset(("atime", "ctime", "mtime", "path", "uid", "gid"))
 PAX_RECORD = re.compile(rb"([1-9][0-9]{0,2}) ")
 PAX_TIME = re.compile(r"[0-9]{1,20}(?:\.[0-9]{1,20})?")
+PAX_IDS = frozenset(("gid", "uid"))
 
 
 class UploadRequestError(Exception):
@@ -174,7 +177,10 @@ def _read_pax_records(data):
         key, value = key.decode("ascii"), value.decode("utf-8")
         if key not in PAX_KEYS or key in records:
             raise ValueError("Unsupported PAX record")
-        if key != "path" and not PAX_TIME.fullmatch(value):
+        if key in PAX_IDS:
+            if not value.isdigit() or len(value) > 20:
+                raise ValueError("Invalid PAX owner id")
+        elif key != "path" and not PAX_TIME.fullmatch(value):
             raise ValueError("Invalid PAX timestamp")
         records[key] = value
     return records
