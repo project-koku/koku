@@ -8323,6 +8323,7 @@
                     "has_dynamic_rate",
                     "active_rate_type",
                     "is_disableable",
+                    "is_enableable",
                     "static_rates"
                 ],
                 "properties": {
@@ -8359,7 +8360,11 @@
                     },
                     "is_disableable": {
                         "type": "boolean",
-                        "description": "Whether the enable/disable toggle is available for this currency. Always true when the currency is disabled (so it can be re-enabled). When enabled, false if it is the sole enabled currency, or is referenced by a cost model, price list, cloud provider billing data, or the system/account default."
+                        "description": "Whether this currency can be disabled. Always true when the currency is disabled. When enabled, false if it is the sole enabled currency, or is referenced by a cost model, price list, cloud provider billing data, or the system/account default. This is not enable-readiness; use is_enableable for whether POST enable would succeed."
+                    },
+                    "is_enableable": {
+                        "type": "boolean",
+                        "description": "Whether POST /settings/currency/enabled/{code}/ would succeed for this currency. True when already enabled, when dynamic FX is available (CURRENCY_URL), or when static rates provide bidirectional conversion coverage to every required target (system default and account display currency) across the retained reporting window through next month. Do not infer this from static_rates being non-empty."
                     },
                     "static_rates": {
                         "type": "array",

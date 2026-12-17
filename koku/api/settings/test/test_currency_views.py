@@ -922,6 +922,147 @@ class CurrencySettingsViewTest(IamTestCase):
                 entry = response.data["data"][0]
                 self.assertFalse(entry["is_disableable"], f"{code} should not be disableable")
 
+    def _enablement_coverage_dates(self):
+        from dateutil.relativedelta import relativedelta
+
+        from api.utils import materialized_view_month_start
+        from api.utils import to_date
+
+        retention_start = to_date(materialized_view_month_start(schema_name=self.schema_name))
+        next_month = DateHelper().this_month_start.date() + relativedelta(months=1)
+        return retention_start, _month_end(next_month)
+
+    def _get_currency_settings(self, code):
+        url = reverse("currency-list") + f"?filter[currency]={code}"
+        response = self.client.get(url, **self.headers)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["data"], msg=f"No catalog row for {code}")
+        return response.data["data"][0]
+
+    def _create_static_pair(self, code, target, start_date, end_date):
+        StaticExchangeRate.objects.create(
+            base_currency=code,
+            target_currency=target,
+            exchange_rate=Decimal("1.08"),
+            start_date=start_date,
+            end_date=end_date,
+        )
+        StaticExchangeRate.objects.create(
+            base_currency=target,
+            target_currency=code,
+            exchange_rate=Decimal("0.93"),
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+    def test_is_enableable_true_when_already_enabled(self):
+        """Already-enabled currencies are enableable; POST enable is a no-op."""
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+
+        usd = self._get_currency_settings("USD")
+        self.assertTrue(usd["enabled"])
+        self.assertTrue(usd["is_enableable"])
+
+    @override_settings(CURRENCY_URL="https://example.invalid/rates")
+    def test_is_enableable_true_when_dynamic_fx_available(self):
+        """Dynamic FX makes every catalog currency enableable without static rates."""
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+
+        chf = self._get_currency_settings("CHF")
+        self.assertFalse(chf["enabled"])
+        self.assertEqual(chf["static_rates"], [])
+        self.assertTrue(chf["is_enableable"])
+
+    @override_settings(CURRENCY_URL="")
+    def test_is_enableable_false_offline_without_static_rates(self):
+        """Offline enable-readiness is false when no conversion coverage exists."""
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+            MonthlyExchangeRate.objects.filter(Q(base_currency="CHF") | Q(target_currency="CHF")).delete()
+            StaticExchangeRate.objects.filter(Q(base_currency="CHF") | Q(target_currency="CHF")).delete()
+
+        chf = self._get_currency_settings("CHF")
+        self.assertFalse(chf["enabled"])
+        self.assertEqual(chf["static_rates"], [])
+        self.assertFalse(chf["is_enableable"])
+
+    @override_settings(CURRENCY_URL="")
+    def test_is_enableable_false_offline_when_rate_exists_but_date_range_short(self):
+        """A current-month rate is not enough; coverage must span retention through next month."""
+        current_month = DateHelper().this_month_start.date()
+        current_end = DateHelper().this_month_end.date()
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+            MonthlyExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            StaticExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            self._create_static_pair("EUR", "USD", current_month, current_end)
+
+        eur = self._get_currency_settings("EUR")
+        self.assertFalse(eur["enabled"])
+        self.assertTrue(eur["static_rates"])
+        self.assertFalse(eur["is_enableable"])
+
+    @override_settings(CURRENCY_URL="")
+    def test_is_enableable_false_offline_when_display_currency_uncovered(self):
+        """Coverage to the system default alone is not enough when display currency differs."""
+        retention_start, coverage_end = self._enablement_coverage_dates()
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+            UserSettings.objects.create(settings={"currency": "GBP"})
+            MonthlyExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            StaticExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            self._create_static_pair("EUR", "USD", retention_start, coverage_end)
+
+        eur = self._get_currency_settings("EUR")
+        self.assertFalse(eur["enabled"])
+        self.assertTrue(eur["static_rates"])
+        self.assertFalse(eur["is_enableable"])
+
+    @override_settings(CURRENCY_URL="")
+    def test_is_enableable_false_offline_with_forward_only_coverage(self):
+        """A rate as base is not enable-ready; reverse coverage is required too."""
+        retention_start, coverage_end = self._enablement_coverage_dates()
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+            MonthlyExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            StaticExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            StaticExchangeRate.objects.create(
+                base_currency="EUR",
+                target_currency="USD",
+                exchange_rate=Decimal("1.08"),
+                start_date=retention_start,
+                end_date=coverage_end,
+            )
+
+        eur = self._get_currency_settings("EUR")
+        self.assertFalse(eur["enabled"])
+        self.assertTrue(eur["static_rates"])
+        self.assertTrue(eur["is_disableable"])
+        self.assertFalse(eur["is_enableable"])
+
+    @override_settings(CURRENCY_URL="")
+    def test_is_enableable_true_offline_with_full_coverage(self):
+        """Offline enable-readiness is true when bidirectional coverage spans the required window."""
+        retention_start, coverage_end = self._enablement_coverage_dates()
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+            MonthlyExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            StaticExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            self._create_static_pair("EUR", "USD", retention_start, coverage_end)
+
+        eur = self._get_currency_settings("EUR")
+        self.assertFalse(eur["enabled"])
+        self.assertTrue(eur["is_enableable"])
+
 
 class EnabledCurrencyViewTest(IamTestCase):
     """Tests for POST/DELETE on settings/currency/enabled/<code>/."""

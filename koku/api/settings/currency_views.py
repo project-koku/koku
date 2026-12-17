@@ -306,12 +306,15 @@ class CurrencySettingsView(APIView):
             codes = enabled_codes | active_codes
 
         sorted_codes = _sort_currency_codes(codes, code_order)
+        if currency_filter:
+            sorted_codes = [code for code in sorted_codes if _currency_matches_filter(code, currency_filter)]
 
         only_one_enabled = len(enabled_codes) == 1
         non_disableable = _get_non_disableable_codes(enabled_codes)
         date_helper = DateHelper()
         month_start = date_helper.this_month_start.date()
         month_end = date_helper.this_month_end.date()
+        fx_available = dynamic_fx_available()
 
         result = []
         for code in sorted_codes:
@@ -332,10 +335,9 @@ class CurrencySettingsView(APIView):
             # Disabled currencies are always toggleable so the UI can re-enable them.
             # Enabled currencies stay False when sole-enabled or blocked by a dependency.
             info["is_disableable"] = (not is_enabled) or (not only_one_enabled and code not in non_disableable)
+            # Matches POST /settings/currency/enabled/{code}/ (already-enabled is a no-op).
+            info["is_enableable"] = is_enabled or fx_available or currency_conversion_ready(code)
             result.append(info)
-
-        if currency_filter:
-            result = [c for c in result if _currency_matches_filter(c["code"], currency_filter)]
 
         return ListPaginator(result, request).paginated_response
 
