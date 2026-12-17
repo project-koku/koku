@@ -30,7 +30,7 @@ jobs:
         id: tag-setter
         run: |
           DATE=$(date +"%Y.%m.%d")
-          PREV_RELEASE=$(git tag --list | tail -1)
+          PREV_RELEASE=$(git tag --list "r.$DATE.*" --sort=version:refname | tail -1)
           PREV_DATE="${PREV_RELEASE%.*}"
           MINOR_VERSION=0
           case $PREV_DATE in
