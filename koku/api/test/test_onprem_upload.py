@@ -354,6 +354,27 @@ class OnPremUploadTests(TestCase):
         self.assertTrue(any("path" in member.pax_headers for member in members))
         self.assert_wire_response(self.post_archive(stream.getvalue()), 202)
 
+    def test_large_owner_ids_from_python_tarfile_are_accepted(self):
+        # OpenShift runs pods with UIDs and GIDs such as 1000680000. Python's default PAX
+        # format writes owner IDs that do not fit the USTAR field as PAX uid and gid records,
+        # so a nise or Python client running in such a pod sends them with every member.
+        def openshift_owner(member):
+            member.uid = member.gid = 1000680000
+            return member
+
+        with TemporaryDirectory() as tmp:
+            Path(tmp, "manifest.json").write_text(
+                json.dumps({"uuid": str(uuid4()), "cluster_id": CLUSTER, "date": "2026-12-01"})
+            )
+            Path(tmp, "usage.csv").write_bytes(b"namespace,usage\nexample,1\n")
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+                archive.add(tmp, arcname=os.sep, filter=openshift_owner)
+        with tarfile.open(fileobj=io.BytesIO(stream.getvalue())) as archive:
+            members = archive.getmembers()
+        self.assertTrue(all({"uid", "gid"} <= member.pax_headers.keys() for member in members))
+        self.assert_wire_response(self.post_archive(stream.getvalue()), 202)
+
     def test_unsafe_tar_metadata_is_rejected(self):
         manifest = manifest_entry()
         root = tar_entry("", member_type=tarfile.DIRTYPE)
@@ -365,6 +386,11 @@ class OnPremUploadTests(TestCase):
             "PAX size override": [tar_entry("usage.csv", usage, pax={"size": "1"}), manifest],
             "PAX link path": [tar_entry("usage.csv", usage, pax={"linkpath": "/etc/passwd"}), manifest],
             "PAX owner metadata": [tar_entry("usage.csv", usage, pax={"uname": "root"}), manifest],
+            "PAX group name": [tar_entry("usage.csv", usage, pax={"gname": "wheel"}), manifest],
+            "PAX non-numeric uid": [pax_entry(b"12 uid=root\n"), tar_entry("usage.csv", usage), manifest],
+            "PAX negative gid": [pax_entry(b"10 gid=-1\n"), tar_entry("usage.csv", usage), manifest],
+            "PAX empty uid": [pax_entry(b"7 uid=\n"), tar_entry("usage.csv", usage), manifest],
+            "PAX oversized uid": [pax_entry(b"29 uid=%s\n" % (b"9" * 21)), tar_entry("usage.csv", usage), manifest],
             "PAX charset switch": [tar_entry("usage.csv", usage, pax={"hdrcharset": "BINARY"}), manifest],
             "PAX malformed mtime": [tar_entry("usage.csv", usage, pax={"mtime": "soon"}), manifest],
             "PAX record without length": [pax_entry(b"mtime=1\n"), tar_entry("usage.csv", usage), manifest],
