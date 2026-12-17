@@ -1011,6 +1011,13 @@ class CostModelOfflineDenominationValidationTest(IamTestCase):
                 start_date=retention_start,
                 end_date=_month_end(horizon_end),
             )
+            StaticExchangeRate.objects.create(
+                base_currency="USD",
+                target_currency="NOK",
+                exchange_rate=Decimal("10.00"),
+                start_date=retention_start,
+                end_date=_month_end(horizon_end),
+            )
             CostModelSerializer.validate_offline_denomination_currency("NOK")
 
     @override_settings(CURRENCY_URL="https://exchange-rates.example/v6/latest/USD")
@@ -1051,6 +1058,13 @@ class PriceListOfflineDenominationValidationTest(IamTestCase):
                 base_currency="NOK",
                 target_currency="USD",
                 exchange_rate=Decimal("0.10"),
+                start_date=retention_start,
+                end_date=_month_end(horizon_end),
+            )
+            StaticExchangeRate.objects.create(
+                base_currency="USD",
+                target_currency="NOK",
+                exchange_rate=Decimal("10.00"),
                 start_date=retention_start,
                 end_date=_month_end(horizon_end),
             )
