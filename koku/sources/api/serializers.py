@@ -15,6 +15,7 @@ from api.provider.models import Provider
 from api.provider.models import Sources
 from api.provider.provider_builder import ProviderBuilder
 from api.provider.serializers import LCASE_PROVIDER_CHOICE_LIST
+from providers.provider_errors import ProviderErrors
 from providers.provider_errors import SkipStatusPush
 from sources.api import get_auth_header
 from sources.api import get_param_from_header
@@ -189,7 +190,39 @@ class AdminSourcesSerializer(SourcesSerializer):
                 if "credentials" not in data["authentication"]:
                     data["authentication"]["credentials"] = {}
                 data["authentication"]["credentials"]["cluster_id"] = source_ref
+
+        self._validate_onprem_ocp_cluster(data)
         return data
+
+    def _validate_onprem_ocp_cluster(self, data):
+        """Reject on-prem OCP creates that the provider task would reject later.
+
+        On-prem creates the provider in a Celery task after answering 201, so a
+        missing or duplicate cluster_id surfaced only as a failed task and an
+        orphaned Source. Check both here, scoped to the requesting org.
+        """
+        if not settings.ONPREM or self.instance or data.get("source_type") != Provider.PROVIDER_OCP:
+            return
+        cluster_id = data.get("authentication", {}).get("credentials", {}).get("cluster_id")
+        if not cluster_id:
+            raise serializers.ValidationError(
+                error_obj("source_ref", "source_ref (the OpenShift cluster ID) is required for OCP sources.")
+            )
+        duplicate = Sources.objects.filter(
+            org_id=data["org_id"],
+            source_type=Provider.PROVIDER_OCP,
+            authentication__credentials__cluster_id=cluster_id,
+            pending_delete=False,
+        ).exists()
+        if duplicate:
+            raise serializers.ValidationError(
+                error_obj(
+                    ProviderErrors.DUPLICATE_AUTH,
+                    "Cost management does not allow duplicate accounts. "
+                    "An integration already exists with these details. "
+                    "Edit integration settings to configure a new integration.",
+                )
+            )
 
     @transaction.atomic
     def update(self, instance, validated_data):

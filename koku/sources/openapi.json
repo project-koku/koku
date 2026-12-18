@@ -52,6 +52,16 @@
                     "401": {
                         "description": "Unauthorized"
                     },
+                    "400": {
+                        "description": "Invalid source. On-prem, OCP sources also require source_ref (the cluster ID), and a cluster ID that already has a source in the organization is rejected as source.duplicate.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "500": {
                         "description": "Unexpected Error",
                         "content": {
