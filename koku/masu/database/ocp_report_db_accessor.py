@@ -78,6 +78,7 @@ from reporting.provider.ocp.models import UI_SUMMARY_TABLES
 from reporting.provider.ocp.models import VM_UI_SUMMARY_TABLE
 
 LOG = logging.getLogger(__name__)
+OCP_HIVE_DAILY_SUMMARY_TABLE = "reporting_ocpusagelineitem_daily_summary"
 
 
 class OCPReportDBAccessor(SQLScriptAtomicExecutorMixin, ReportDBAccessorBase):
@@ -535,7 +536,7 @@ AND (month = {{month_no_zero}} OR month = {{month}})
         if not TRINO_MANAGED_TABLES:
             # On-prem mode - deletion handled in SQL file
             return
-        table = "reporting_ocpusagelineitem_daily_summary"
+        table = OCP_HIVE_DAILY_SUMMARY_TABLE
         if self.schema_exists_trino() and self.table_exists_trino(table):
             LOG.info(
                 log_json(
@@ -674,8 +675,6 @@ AND (month = {{month_no_zero}} OR month = {{month}})
         zero_pad_hive_partitions = is_feature_flag_enabled_by_schema(
             self.schema, OCP_HIVE_ZERO_PAD_PARTITIONS_FLAG, dev_fallback=True
         )
-        self.delete_ocp_hive_partition_by_day(days_for_delete, source, year, month)
-
         sql = pkgutil.get_data(
             "masu.database",
             f"{self.get_sql_folder_name()}/openshift/reporting_ocpusagelineitem_daily_summary.sql",
@@ -697,6 +696,11 @@ AND (month = {{month_no_zero}} OR month = {{month}})
             "zero_pad_hive_partitions": zero_pad_hive_partitions,
         }
 
+        with self._hive_summary_refresh(OCP_HIVE_DAILY_SUMMARY_TABLE, days_for_delete, source, year, month) as days:
+            self.delete_ocp_hive_partition_by_day(days, source, year, month)
+            self._insert_ocp_daily_summary(sql, sql_params)
+
+    def _insert_ocp_daily_summary(self, sql, sql_params):
         try:
             self._execute_trino_multipart_sql_query(sql, bind_params=sql_params)
         except TrinoStatementExecError as trino_exc:

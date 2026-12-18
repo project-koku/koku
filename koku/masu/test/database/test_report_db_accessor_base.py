@@ -8,6 +8,7 @@ import inspect
 import os
 import pathlib
 import pkgutil
+from datetime import date
 from datetime import timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock
@@ -15,12 +16,18 @@ from unittest.mock import patch
 
 import psycopg2
 from django.db import OperationalError
+from django.test import override_settings
 from django.test import SimpleTestCase
 from psycopg2.errors import DeadlockDetected
 
 import masu
 from koku.cache import build_trino_schema_exists_key
 from koku.cache import build_trino_table_exists_key
+from koku.trino_compat import TrinoError
+from masu.database.aws_report_db_accessor import AWSReportDBAccessor
+from masu.database.azure_report_db_accessor import AzureReportDBAccessor
+from masu.database.gcp_report_db_accessor import GCPReportDBAccessor
+from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.database.report_db_accessor_base import ReportDBAccessorBase
 from masu.processor.parquet.summary_sql_metadata import SummarySqlMetadata
 from masu.processor.parquet.summary_sql_metadata import trino_safe_array_literal
@@ -57,6 +64,143 @@ def _make_generic_operational_error():
     django_exc = OperationalError(str(driver_exc))
     django_exc.__cause__ = driver_exc
     return django_exc
+
+
+@override_settings(ONPREM=False)
+class HiveSummaryRefreshTest(SimpleTestCase):
+    days = ("01", "02", "03", "04", "05", "06", "07")
+
+    def setUp(self):
+        self.accessor = ReportDBAccessorBase("org1234567")
+        self.accessor.table_exists_trino = MagicMock(return_value=True)
+        self.query = self.accessor._execute_trino_raw_sql_query = MagicMock(return_value=[])
+        module = "masu.database.report_db_accessor_base"
+        self.flag = self.enterContext(patch(f"{module}.is_feature_flag_enabled_by_schema", return_value=True))
+        self.connection = self.enterContext(patch(f"{module}.connection"))
+        self.execute = self.connection.cursor.return_value.__enter__.return_value.execute
+
+    def refresh(self, days=days, ocp_source=None):
+        return self.accessor._hive_summary_refresh("summary", days, "source1", "2026", "09", ocp_source)
+
+    def test_partition_scope_and_legacy_dates(self):
+        self.query.return_value = [("5",), ("05",), ("1",), ("20",)]
+        with self.refresh(ocp_source="ocp1") as days:
+            self.assertEqual(days, ("01", "05"))
+        self.query.assert_called_once()
+        args, kwargs = self.query.call_args
+        sql, values = self.accessor.trino_prepare_query(args[0], kwargs["sql_params"])
+        self.assertIn('hive.org1234567."summary$partitions"', sql)
+        self.assertIn("AND ocp_source = ?", sql)
+        self.assertEqual(values, ("source1", "ocp1", "2026", "09", "9"))
+
+    def test_only_deletes_are_pruned(self):
+        for provider, cls in (
+            ("ocp", OCPReportDBAccessor),
+            ("aws", AWSReportDBAccessor),
+            ("azure", AzureReportDBAccessor),
+            ("gcp", GCPReportDBAccessor),
+        ):
+            with self.subTest(provider=provider):
+                accessor = cls("org1234567")
+                accessor.schema_exists_trino = MagicMock(return_value=True)
+                accessor.table_exists_trino = MagicMock(return_value=True)
+                query = accessor._execute_trino_raw_sql_query = MagicMock(side_effect=[[("5",)], []])
+                write = accessor._execute_trino_multipart_sql_query = MagicMock()
+                start, end = date(2026, 9, 1), date(2026, 9, 7)
+                module = f"masu.database.{provider}_report_db_accessor"
+                with patch(f"{module}.is_feature_flag_enabled_by_schema", return_value=False):
+                    if provider == "ocp":
+                        with (
+                            patch(f"{module}.trino_table_exists", return_value=True),
+                            patch.dict(
+                                f"{module}.TRINO_MANAGED_TABLES",
+                                {"reporting_ocpusagelineitem_daily_summary": "source"},
+                            ),
+                        ):
+                            accessor.populate_line_item_daily_summary_table_trino(start, end, 1, "id", "alias", "ocp1")
+                    else:
+                        accessor._get_matched_tags_strings = MagicMock(return_value=[])
+                        accessor.find_openshift_keys_expected_values = MagicMock(return_value=[])
+                        with patch.object(SummarySqlMetadata, "build_cost_model_params", return_value={}):
+                            populate = getattr(accessor, f"populate_ocp_on_{provider}_cost_daily_summary_trino")
+                            populate(start, end, "ocp1", "cloud1", 1, 2)
+                lookup, delete = query.call_args_list
+                params = lookup.kwargs["sql_params"]
+                self.assertEqual(params["source"], "ocp1" if provider == "ocp" else "cloud1")
+                self.assertEqual(params["ocp_source"], None if provider == "ocp" else "ocp1")
+                self.assertIn(f'.{params["table"]}\n', delete.args[0])
+                self.assertIn("day IN ('5', '05')", delete.args[0])
+                self.assertEqual(
+                    write.call_args.kwargs["bind_params"]["days"],
+                    tuple(day for n in range(1, 8) for day in (str(n), f"{n:02d}")),
+                )
+
+    def test_empty_then_retry_reads_new_partitions(self):
+        self.query.side_effect = [[], [("04",)]]
+        with self.assertRaisesRegex(RuntimeError, "write failed"):
+            with self.refresh() as days:
+                self.assertEqual(days, ())
+                self.assertEqual(self.execute.call_count, 1)
+                raise RuntimeError("write failed")
+        lock, unlock = self.execute.call_args_list
+        self.assertIn("pg_advisory_lock", lock.args[0])
+        self.assertIn("pg_advisory_unlock", unlock.args[0])
+        self.assertEqual(lock.args[1], unlock.args[1])
+        with self.refresh() as days:
+            self.assertEqual(days, ("04",))
+        args, kwargs = self.query.call_args
+        sql, _ = self.accessor.trino_prepare_query(args[0], kwargs["sql_params"])
+        self.assertNotIn("ocp_source", sql)
+
+    def test_lookup_failure_or_invalid_metadata_keeps_all_days(self):
+        for result in (TrinoError("metadata unavailable"), [(None,)], None):
+            with self.subTest(result=result):
+                self.query.side_effect = [result]
+                with self.assertLogs("masu.database.report_db_accessor_base", level="WARNING"), self.refresh() as days:
+                    self.assertEqual(days, self.days)
+
+    def test_missing_table_skips_lookup(self):
+        self.accessor.table_exists_trino.return_value = False
+        with self.refresh() as days:
+            self.assertEqual(days, self.days)
+        self.query.assert_not_called()
+
+    def test_short_write_takes_same_lock_without_lookup(self):
+        with self.refresh(self.days[:6]) as days:
+            self.assertEqual(days, self.days[:6])
+        self.query.assert_not_called()
+        with self.refresh() as days:
+            self.assertEqual(days, ())
+        self.assertEqual(self.execute.call_args_list[0], self.execute.call_args_list[2])
+
+    def test_disabled_or_onprem_uses_original_path(self):
+        with self.settings(ONPREM=True), self.refresh() as days:
+            self.assertEqual(days, self.days)
+        self.flag.assert_not_called()
+        self.flag.return_value = False
+        with self.refresh() as days:
+            self.assertEqual(days, self.days)
+        self.query.assert_not_called()
+        self.execute.assert_not_called()
+
+    @override_settings(ONPREM=True)
+    def test_onprem_executes_postgres_template_without_hive(self):
+        accessor = OCPReportDBAccessor("org1234567")
+        module = "masu.database.ocp_report_db_accessor"
+        with (
+            patch(f"{module}.TRINO_MANAGED_TABLES", {}),
+            patch(f"{module}.trino_table_exists", return_value=True),
+            patch(f"{module}.is_feature_flag_enabled_by_schema", return_value=False),
+            patch.object(accessor, "_execute_trino_multipart_sql_query") as write,
+            patch.object(accessor, "_execute_trino_raw_sql_query") as query,
+        ):
+            accessor.populate_line_item_daily_summary_table_trino(
+                date(2026, 9, 1), date(2026, 9, 7), 1, "id", "alias", "ocp1"
+            )
+        write.assert_called_once()
+        self.assertNotIn("hive.", write.call_args.args[0])
+        query.assert_not_called()
+        self.execute.assert_not_called()
 
 
 class ReportDBAccessorBaseTest(MasuTestCase):

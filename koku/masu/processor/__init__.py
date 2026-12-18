@@ -34,6 +34,7 @@ INGRESS_DEAD_LETTER_QUEUE_FLAG = "cost-management.backend.ingress-dead-letter-qu
 INGRESS_STAGING_LISTENER_FLAG = "cost-management.backend.ingress-staging-listener"
 OCP_GPU_COST_MODEL_UNLEASH_FLAG = "cost-management.backend.ocp_gpu_cost_model"
 OCP_HIVE_ZERO_PAD_PARTITIONS_FLAG = "cost-management.backend.ocp_hive_zero_pad_partitions"
+OCP_HIVE_PRUNE_DELETES_FLAG = "cost-management.backend.ocp_hive_prune_deletes"
 OCP_INGRESS_ENFORCE_PAYLOAD_LIMITS_FLAG = "cost-management.backend.ocp-ingress-enforce-payload-limits"
 OCP_INGRESS_POST_RATE_LIMIT_FLAG = "cost-management.backend.ocp-ingress-post-rate-limit"
 OCP_ON_CLOUD_MONTH_WIDE_MATCHED_TAGS_FLAG = "cost-management.backend.ocp-on-cloud-month-wide-matched-tags"

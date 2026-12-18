@@ -301,8 +301,12 @@ class AzureReportDBAccessor(SQLScriptAtomicExecutorMixin, ReportDBAccessorBase):
         )
         LOG.info(log_json(msg="Preparing tables for OCP on Azure flow", **prepare_params))
         self._execute_trino_multipart_sql_query(prepare_sql, bind_params=prepare_params)
+        with self._ocp_on_cloud_hive_refresh(TRINO_OCP_AZURE_DAILY_SUMMARY_TABLE, sql_metadata) as days:
+            self._refresh_ocp_on_azure_summary(sql_metadata, managed_path, days)
+
+    def _refresh_ocp_on_azure_summary(self, sql_metadata, managed_path, days):
         self.delete_ocp_on_azure_hive_partition_by_day(
-            sql_metadata.days_delete_tup,
+            days,
             sql_metadata.cloud_provider_uuid,
             sql_metadata.ocp_provider_uuid,
             sql_metadata.year,

@@ -1,20 +1,24 @@
 """Trino client types with placeholders for the PostgreSQL-only on-prem path."""
 from koku import settings
 
-__all__ = ["TrinoExternalError", "TrinoQueryError", "TrinoUserError"]
+__all__ = ["TrinoError", "TrinoExternalError", "TrinoQueryError", "TrinoUserError"]
 
 if settings.ONPREM:
 
-    class TrinoExternalError(Exception):
+    class TrinoError(Exception):
         """Placeholder for the unavailable on-prem Trino client exception."""
 
-    class TrinoQueryError(Exception):
+    class TrinoExternalError(TrinoError):
         """Placeholder for the unavailable on-prem Trino client exception."""
 
-    class TrinoUserError(Exception):
+    class TrinoQueryError(TrinoError):
+        """Placeholder for the unavailable on-prem Trino client exception."""
+
+    class TrinoUserError(TrinoError):
         """Placeholder for the unavailable on-prem Trino client exception."""
 
 else:
+    from trino.exceptions import Error as TrinoError
     from trino.exceptions import TrinoExternalError
     from trino.exceptions import TrinoQueryError
     from trino.exceptions import TrinoUserError
