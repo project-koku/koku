@@ -82,6 +82,11 @@ PROCESS_REPORT_ERROR_COUNTER = Counter(
 REPORT_SUMMARY_ATTEMPTS_COUNTER = Counter(
     "report_summary_attempts_count", "Number of report summary attempts", ["provider_type"]
 )
+SUMMARY_TASK_REQUEUES_TOTAL = Counter(
+    "koku_summary_task_requeues_total",
+    "Number of summary task requeues by reason and queue class",
+    ["reason", "queue_class"],
+)
 COST_MODEL_COST_UPDATE_ATTEMPTS_COUNTER = Counter(
     "charge_update_attempts_count", "Number of derivied cost update attempts"
 )

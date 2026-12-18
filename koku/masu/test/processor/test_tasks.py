@@ -1684,17 +1684,24 @@ class TestWorkerCacheThrottling(MasuTestCase):
         mock_infra_map.return_value = updater.get_infra_map_from_providers()
 
         mock_summary.return_value = start_date, end_date
-        update_summary_tables(self.schema, Provider.PROVIDER_AWS, self.aws_provider_uuid, start_date, end_date)
-        mock_delay.assert_not_called()
-        update_summary_tables(self.schema, Provider.PROVIDER_AWS, self.aws_provider_uuid, start_date, end_date)
-        mock_delay.assert_called()
-        self.assertTrue(self.single_task_is_running(task_name, cache_args))
-        # Let the cache entry expire
-        time.sleep(3)
-        self.assertFalse(self.single_task_is_running(task_name, cache_args))
+        with (
+            patch("masu.processor.tasks.worker_stats.SUMMARY_TASK_REQUEUES_TOTAL") as mock_requeues,
+            patch("masu.processor.tasks.LOG.info") as mock_log,
+        ):
+            update_summary_tables(self.schema, Provider.PROVIDER_AWS, self.aws_provider_uuid, start_date, end_date)
+            mock_delay.assert_not_called()
+            update_summary_tables(self.schema, Provider.PROVIDER_AWS, self.aws_provider_uuid, start_date, end_date)
+            mock_delay.assert_called()
+            self.assertTrue(self.single_task_is_running(task_name, cache_args))
+            # Let the cache entry expire
+            time.sleep(3)
+            self.assertFalse(self.single_task_is_running(task_name, cache_args))
 
-        with patch("masu.processor.tasks.get_customer_queue", return_value=SummaryQueue.XL):
-            with patch("masu.processor.tasks.rate_limit_tasks") as mock_rate_limit:
+            with (
+                patch("masu.processor.tasks.get_customer_queue", return_value=SummaryQueue.XL),
+                patch("masu.processor.tasks.is_rate_limit_customer_large", return_value=True),
+                patch("masu.processor.tasks.rate_limit_tasks") as mock_rate_limit,
+            ):
                 mock_rate_limit.return_value = False
                 mock_delay.reset_mock()
                 update_summary_tables(self.schema, Provider.PROVIDER_AWS, self.aws_provider_uuid, start_date, end_date)
@@ -1704,6 +1711,22 @@ class TestWorkerCacheThrottling(MasuTestCase):
 
                 update_summary_tables(self.schema, Provider.PROVIDER_AWS, self.aws_provider_uuid, start_date, end_date)
                 mock_delay.assert_called()
+
+            mock_requeues.labels.assert_any_call(reason="duplicate", queue_class="default")
+            mock_requeues.labels.assert_any_call(reason="rate_limited", queue_class="xl")
+            self.assertEqual(mock_requeues.labels.call_count, 2)
+            self.assertEqual(mock_requeues.labels.return_value.inc.call_count, 2)
+            requeue_events = [
+                call.args[0]
+                for call in mock_log.call_args_list
+                if call.args
+                and isinstance(call.args[0], dict)
+                and call.args[0].get("message") == "summary task requeued"
+            ]
+            self.assertEqual(
+                [(event["requeue_reason"], event["queue"], event["queue_class"]) for event in requeue_events],
+                [("duplicate", "summary", "default"), ("rate_limited", "summary_xl", "xl")],
+            )
 
     @patch("masu.processor.tasks.update_summary_tables.s")
     @patch("masu.processor.tasks.ReportSummaryUpdater.update_summary_tables")
