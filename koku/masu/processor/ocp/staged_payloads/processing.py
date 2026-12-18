@@ -9,6 +9,7 @@
 directory, and records manifest metadata; ``process_extracted_reports`` runs
 line-item processing and may enqueue manifest summarization.
 """
+import hashlib
 import logging
 import os
 import re
@@ -41,11 +42,15 @@ from masu.external.downloader.ocp.exceptions import KafkaMsgHandlerError
 from masu.external.ros_report_shipper import ROSReportShipper
 from masu.processor import CROSS_ORG_CLUSTER_LOOKUP_FLAG
 from masu.processor import is_feature_flag_enabled_by_schema
+from masu.processor import OCP_IDEMPOTENT_REPORT_PARTS_FLAG
 from masu.processor import OCP_INGRESS_ENFORCE_PAYLOAD_LIMITS_FLAG
+from masu.processor import OCP_PAYLOAD_PROCESSING_LOCK_FLAG
 from masu.processor._tasks.process import _process_report_file
+from masu.processor.ocp.staged_payloads.payload_lock import try_lock_payload
 from masu.processor.tasks import record_all_manifest_files
 from masu.processor.tasks import record_report_status
 from masu.processor.tasks import summarize_reports
+from masu.prometheus_stats import OCP_PAYLOAD_LOCK_SKIPPED_COUNTER
 from masu.util.aws.common import copy_local_report_file_to_s3_bucket
 from masu.util.common import get_path_prefix
 from masu.util.ocp import common as utils
@@ -90,7 +95,23 @@ def get_data_frame(file_path: os.PathLike):
         raise error
 
 
-def divide_csv_daily(file_path: os.PathLike, manifest_id: int, hour_dict: dict, data_frame: pd.DataFrame = None):
+def report_part_id(file_path: os.PathLike) -> str:
+    """Return the stable part id of an original report file (COST-8751).
+
+    The id is derived from the file's base name only: the full path contains a per-attempt
+    temporary directory. Size-split report files have different names and get different ids;
+    the same file processed again gets the same id.
+    """
+    return hashlib.sha256(Path(file_path).name.encode(), usedforsecurity=False).hexdigest()[:16]
+
+
+def divide_csv_daily(
+    file_path: os.PathLike,
+    manifest_id: int,
+    hour_dict: dict,
+    data_frame: pd.DataFrame = None,
+    stable_part_id: bool = False,
+):
     """Split local file into daily content.
 
     Args:
@@ -99,6 +120,10 @@ def divide_csv_daily(file_path: os.PathLike, manifest_id: int, hour_dict: dict, 
         hour_dict: Dictionary mapping dates to hour counts.
         data_frame: Optional pre-loaded and validated DataFrame.
                    If not provided, the file will be read and validated.
+        stable_part_id: Name the daily files after the original report file
+                   (``{type}.{day}.{manifest_id}.{part_id}.csv``) instead of the
+                   per-split counter, so processing the same file again produces
+                   the same names (OCP_IDEMPOTENT_REPORT_PARTS_FLAG).
     """
     if data_frame is None:
         data_frame = get_data_frame(file_path)
@@ -111,11 +136,14 @@ def divide_csv_daily(file_path: os.PathLike, manifest_id: int, hour_dict: dict, 
         for cur_day in days
     ]
 
+    part_id = report_part_id(file_path) if stable_part_id else None
     daily_files = []
     for daily_data in daily_data_frames:
         day = daily_data["date"]
         df = daily_data["data_frame"]
         file_prefix = f"{report_type}.{day}.{manifest_id}"
+        # report_tracker counts the splits of each {type}.{day}.{manifest}; with stable part ids it is
+        # no longer part of the file name but still shows how often a day was split (COST-8751).
         with transaction.atomic():
             # With split payloads, we could have a race condition trying to update the `report_tracker`.
             # using a transaction and `select_for_update` should minimize the risk of multiple
@@ -126,16 +154,18 @@ def divide_csv_daily(file_path: os.PathLike, manifest_id: int, hour_dict: dict, 
             counter = manifest.report_tracker[file_prefix]
             manifest.report_tracker[file_prefix] = counter + 1
             manifest.save(update_fields=["report_tracker"])
-        day_file = f"{file_prefix}.{counter}.csv"
+        day_file = f"{file_prefix}.{part_id}.csv" if part_id else f"{file_prefix}.{counter}.csv"
         day_filepath = file_path.parent.joinpath(day_file)
         df.to_csv(day_filepath, index=False, header=True)
-        daily_files.append(
-            {
-                "filepath": day_filepath,
-                "date": datetime.strptime(day, "%Y-%m-%d"),
-                "num_hours": hour_dict.get(day) or len(df.interval_start.unique()),
-            }
-        )
+        daily_file = {
+            "filepath": day_filepath,
+            "date": datetime.strptime(day, "%Y-%m-%d"),
+            "num_hours": hour_dict.get(day) or len(df.interval_start.unique()),
+        }
+        if part_id:
+            daily_file["report_part"] = part_id
+            daily_file["source_file"] = Path(file_path).name
+        daily_files.append(daily_file)
     return daily_files
 
 
@@ -156,7 +186,12 @@ def create_daily_archives(payload_info: utils.PayloadInfo, filepath: Path, conte
         # we call divide_csv_daily for operators sending daily files
         # or for really old operators (those still relying on metering)
         # Pass the already-validated DataFrame to avoid re-reading and re-validating
-        daily_files = divide_csv_daily(filepath, manifest.manifest_id, manifest.hours_per_day, data_frame)
+        stable_part_id = is_feature_flag_enabled_by_schema(
+            payload_info.schema_name, OCP_IDEMPOTENT_REPORT_PARTS_FLAG, dev_fallback=True
+        )
+        daily_files = divide_csv_daily(
+            filepath, manifest.manifest_id, manifest.hours_per_day, data_frame, stable_part_id=stable_part_id
+        )
 
     if not daily_files:
         # Fallback: use the original file (already sanitized by get_data_frame)
@@ -185,6 +220,9 @@ def create_daily_archives(payload_info: utils.PayloadInfo, filepath: Path, conte
             "meta_reportnumhours": str(daily_file["num_hours"]),
             "s3_key": f"{s3_csv_path}/{filepath.name}" if s3_csv_path else None,
         }
+        if daily_file.get("report_part"):
+            daily_file_names[filepath]["report_part"] = daily_file["report_part"]
+            daily_file_names[filepath]["source_file"] = daily_file["source_file"]
     return daily_file_names
 
 
@@ -411,6 +449,11 @@ def extract_payload(payload_path, request_id, b64_identity, context, local_repor
         return None, manifest.uuid
 
     payload_files = extract_tarball_to_directory(request_id, payload_path, context)
+    if is_feature_flag_enabled_by_schema(schema_name, OCP_PAYLOAD_PROCESSING_LOCK_FLAG, dev_fallback=True):
+        payload_report_files = [name for name in manifest.files if name in payload_files]
+        if not try_lock_payload(manifest.uuid, payload_report_files, context):
+            OCP_PAYLOAD_LOCK_SKIPPED_COUNTER.inc()
+            return [], manifest.uuid
     manifest_path = utils.get_manifest_member_name(payload_files)
     full_manifest_path = utils.resolve_path_within_base(payload_path.parent, manifest_path)
 

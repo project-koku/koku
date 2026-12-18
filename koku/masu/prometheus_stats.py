@@ -111,6 +111,11 @@ OCP_INGRESS_DOWNLOAD_GUARDRAIL_COUNTER = Counter(
     ["failure_type"],
 )
 
+OCP_PAYLOAD_LOCK_SKIPPED_COUNTER = Counter(
+    "ocp_payload_lock_skipped_total",
+    "OCP payloads skipped because another worker is processing the same payload",
+)
+
 CELERY_ERRORS_COUNTER = Counter("celery_errors", "Number of celery errors")
 
 DOWNLOAD_BACKLOG = Gauge(

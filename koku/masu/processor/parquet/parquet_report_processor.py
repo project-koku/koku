@@ -27,6 +27,7 @@ from masu.processor.ocp.ocp_report_parquet_processor import OCPReportParquetProc
 from masu.util.aws.aws_post_processor import AWSPostProcessor
 from masu.util.aws.common import copy_data_to_s3_bucket
 from masu.util.aws.common import delete_s3_objects
+from masu.util.aws.common import get_s3_keys_with_name_prefix
 from masu.util.aws.common import get_s3_objects_matching_metadata
 from masu.util.aws.common import get_s3_objects_not_matching_metadata
 from masu.util.aws.common import select_ocp_s3_parquet_keys_to_clear
@@ -87,6 +88,8 @@ class ParquetReportProcessor:
             self.invoice_month_date = self.dh.invoice_month_start(invoice_month).date()
         self.trino_table_exists = {}
         self.files_to_remove = []
+        # S3 keys written by this processor; used to prune leftover chunks of a report part.
+        self.written_s3_keys = set()
         self.ingress_reports = ingress_reports
         self.ingress_reports_uuid = ingress_reports_uuid
 
@@ -427,6 +430,7 @@ class ParquetReportProcessor:
             # Post-write dedup targets duplicate Parquet files in S3 (summed by Trino). On-prem writes to
             # PostgreSQL instead and has no S3 Parquet files, so it stays SaaS-only.
             if self.provider_type == Provider.PROVIDER_OCP and not isOnPrem:
+                self._prune_report_part(Path(csv_filename))
                 self._deduplicate_after_write(Path(csv_filename))
         return True
 
@@ -606,6 +610,9 @@ class ParquetReportProcessor:
         if self._provider_type == Provider.PROVIDER_OCP:
             metadata["ReportDateStart"] = self.ocp_files_to_process[filename]["meta_reportdatestart"]
             metadata["ReportNumHours"] = self.ocp_files_to_process[filename]["meta_reportnumhours"]
+            if report_part := self.ocp_files_to_process[filename].get("report_part"):
+                metadata["ReportPart"] = report_part
+                metadata["SourceFile"] = self.ocp_files_to_process[filename]["source_file"]
         return metadata
 
     def get_metadata_kv(self, filename) -> tuple[str, str]:
@@ -629,6 +636,7 @@ class ParquetReportProcessor:
                 copy_data_to_s3_bucket(
                     self.tracing_id, s3_path, file_name, fin, metadata=metadata, context=self.error_context
                 )
+                self.written_s3_keys.add(f"{s3_path}/{file_name}")
                 LOG.info(
                     log_json(self.tracing_id, msg="file sent to s3", context=self.error_context, file_name=file_path)
                 )
@@ -754,6 +762,35 @@ class ParquetReportProcessor:
                 raise ReportsAlreadyProcessed
 
         delete_s3_objects(self.tracing_id, to_delete, self.error_context)
+
+    def _prune_report_part(self, filename):
+        """Delete objects of this report part that this attempt did not write (COST-8751).
+
+        With stable part ids, processing the same report file again writes the same object keys
+        and overwrites the earlier copy. This removes leftover chunks when the earlier attempt
+        wrote more chunks than this one. Runs after the write, so a failed attempt never leaves
+        the part missing. Daily files named with the per-split counter (no part id) are skipped.
+        """
+        if not (self.ocp_files_to_process or {}).get(filename.stem, {}).get("report_part"):
+            return
+        name_prefix = f"{filename.stem}_"
+        stale_keys = [
+            key
+            for s3_path in (self.parquet_path_s3, self.parquet_daily_path_s3)
+            for key in get_s3_keys_with_name_prefix(self.tracing_id, s3_path, name_prefix, self.error_context)
+            if key not in self.written_s3_keys
+        ]
+        if stale_keys:
+            delete_s3_objects(self.tracing_id, stale_keys, self.error_context)
+        LOG.info(
+            log_json(
+                self.tracing_id,
+                msg="OCP report part prune complete",
+                context=self.error_context,
+                file_name=filename.name,
+                files_deleted=len(stale_keys),
+            )
+        )
 
     def _deduplicate_after_write(self, filename):
         """Post-write dedup: detect and remove duplicate parquet files from concurrent payloads.

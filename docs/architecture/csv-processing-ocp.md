@@ -292,8 +292,12 @@ OpenShift reports can contain **multiple days** of data. Koku splits them into *
 3. Extract unique days from `interval_start` column (YYYY-MM-DD)
 4. Group DataFrame by day
 5. For each day:
-   - Create filename: `{report_type}.{day}.{manifest_id}.{counter}.csv`
-   - Use database transaction to track file counter (prevents collisions)
+   - Create filename: `{report_type}.{day}.{manifest_id}.{counter}.csv`, or with
+     `cost-management.backend.ocp-idempotent-report-parts` on
+     `{report_type}.{day}.{manifest_id}.{part_id}.csv`, where `part_id` is derived from the
+     original report file name so that processing the same file again reuses the names
+     (see [`ocp-idempotent-report-processing.md`](ocp-idempotent-report-processing.md))
+   - Use database transaction to track file counter (`manifest.report_tracker`; still counted with part ids)
    - Write daily DataFrame to CSV
    - Track filepath, date, and number of hours
 6. Return list of daily file metadata
