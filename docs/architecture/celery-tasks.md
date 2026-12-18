@@ -138,6 +138,14 @@ This document provides a comprehensive map of all Celery tasks used in the Koku 
 5. Marks manifest as complete
 6. Triggers data validation
 
+For OCP and OCP-on-cloud Hive summaries, `cost-management.backend.ocp_hive_prune_deletes`
+enables a partition lookup for windows of at least seven days. A session advisory lock
+covers the lookup, daily deletes and replacement writes for one schema, table, source
+or source pair, and billing month. Short writes take the same lock but skip the lookup.
+The lock protects the Hive refresh only. It does not replace task deduplication or
+the OCP-on-cloud run lock. Enable only after all writers have upgraded, with a
+consistent flag value for the schema and fresh metastore reads.
+
 **Dependencies**:
 - Chains to `update_cost_model_costs` (for OCP)
 - Chains to `mark_manifest_complete`

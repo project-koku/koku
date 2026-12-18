@@ -9,6 +9,7 @@ import logging
 import os
 import pkgutil
 import time
+from contextlib import contextmanager
 from typing import Any
 
 from django.conf import settings
@@ -30,15 +31,18 @@ from koku.cache import set_value_in_cache
 from koku.database_exc import ExtendedDeadlockDetected
 from koku.database_exc import get_extended_exception_by_type
 from koku.reportdb_accessor import get_report_db_accessor
+from koku.trino_compat import TrinoError
 from koku.trino_compat import TrinoExternalError
 from koku.trino_compat import TrinoQueryError
 from koku.trino_database import extract_context_from_sql_params
+from koku.trino_database import KokuTrinoError
 from koku.trino_database import retry
 from koku.trino_database import TrinoHiveMetastoreError
 from koku.trino_database import TrinoNoSuchKeyError
 from masu.processor import is_feature_flag_enabled_by_schema
 from masu.processor import is_ocp_on_cloud_month_wide_matched_tags_enabled
 from masu.processor import is_tag_processing_disabled
+from masu.processor import OCP_HIVE_PRUNE_DELETES_FLAG
 from masu.processor import OCP_SPECIAL_MATCHED_TAGS_FROM_SUMMARY_FLAG
 from masu.processor.parquet.summary_sql_metadata import SummarySqlMetadata
 from masu.processor.parquet.summary_sql_metadata import trino_safe_array_literal
@@ -48,6 +52,7 @@ LOG = logging.getLogger(__name__)
 
 MATCHED_TAGS_TRINO_TASK = "masu.database.ocp_on_cloud_matched_tags_trino"
 MATCHED_TAGS_LOCK_POLL_SECONDS = 5
+HIVE_PARTITION_LOOKUP_MIN_DAYS = 7
 
 
 class ReportDBAccessorException(Exception):
@@ -474,6 +479,67 @@ class ReportDBAccessorBase:
         exists = bool(self._execute_trino_raw_sql_query(check_sql, log_ref="schema_exists_trino"))
         set_value_in_cache(cache_key, exists)
         return exists
+
+    def _existing_hive_days(self, table, days, source, year, month, ocp_source):
+        """Return requested days with partitions, preserving the original order and spelling."""
+        sql = """
+            SELECT day FROM hive.{{schema | sqlsafe}}."{{table | sqlsafe}}$partitions"
+            WHERE source = {{source}}
+              {% if ocp_source is not none %}AND ocp_source = {{ocp_source}}{% endif %}
+              AND year = {{year}} AND month IN ({{month}}, {{legacy_month}})
+        """
+        params = {
+            "schema": self.schema,
+            "table": table,
+            "source": str(source),
+            "ocp_source": str(ocp_source) if ocp_source is not None else None,
+            "year": str(year),
+            "month": str(month).zfill(2),
+            "legacy_month": str(int(month)),
+        }
+        try:
+            if not self.table_exists_trino(table):
+                return days
+            rows = self._execute_trino_raw_sql_query(sql, sql_params=params, log_ref="existing_hive_days")
+            existing = {int(day) for (day,) in rows}
+        except (TrinoError, KokuTrinoError, TypeError, ValueError):
+            LOG.warning(
+                log_json(msg="Hive partition lookup failed, deleting all requested days", **params), exc_info=True
+            )
+            return days
+        return tuple(day for day in days if int(day) in existing)
+
+    @contextmanager
+    def _hive_summary_refresh(self, table, days, source, year, month, ocp_source=None):
+        """Keep the partition snapshot valid until the replacement writes finish."""
+        if settings.ONPREM or not is_feature_flag_enabled_by_schema(
+            self.schema, OCP_HIVE_PRUNE_DELETES_FLAG, dev_fallback=True
+        ):
+            yield days
+            return
+
+        # A short refresh can also insert a day that a longer refresh just found absent.
+        # Serialize overlapping writers without holding a transaction open across Trino calls.
+        key = f"hive_summary:{self.schema}:{table}:{source}:{ocp_source}:{year}:{int(month)}"
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(hashtext(%s))", [key])
+        try:
+            if len(days) >= HIVE_PARTITION_LOOKUP_MIN_DAYS:
+                days = self._existing_hive_days(table, days, source, year, month, ocp_source)
+            yield days
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [key])
+
+    def _ocp_on_cloud_hive_refresh(self, table, metadata):
+        return self._hive_summary_refresh(
+            table,
+            metadata.days_delete_tup,
+            metadata.cloud_provider_uuid,
+            metadata.year,
+            metadata.month,
+            ocp_source=metadata.ocp_provider_uuid,
+        )
 
     def delete_hive_partition_by_month(self, table, source, year, month, source_column="ocp_source"):
         """Deletes partitions individually by month."""
