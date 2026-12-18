@@ -12,9 +12,12 @@ from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
 
+from dateutil.relativedelta import relativedelta
 from django.core.cache import caches
+from django.db import connection
 from django.db.models import Q
 from django.test import SimpleTestCase
+from django.test.utils import CaptureQueriesContext
 from django.test.utils import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -42,6 +45,7 @@ from cost_models.models import StaticExchangeRate
 from cost_models.monthly_exchange_rate_utils import upsert_static_monthly_rates
 from koku.cache import build_enabled_currency_codes_key
 from koku.cache import CacheEnum
+from koku.cache import delete_value_from_cache
 from koku.cache import get_value_from_cache
 from reporting.provider.aws.models import AWSCostSummaryP
 from reporting.provider.azure.models import AzureCostSummaryP
@@ -198,6 +202,7 @@ class CurrencySettingsViewTest(IamTestCase):
         codes_by_key = {c["code"]: c for c in response.data["data"]}
         self.assertIn("KPW", codes_by_key)
         self.assertTrue(codes_by_key["KPW"]["enabled"])
+        self.assertFalse(codes_by_key["KPW"]["is_enableable"])
 
     def test_list_includes_already_enabled_inactive_currency(self):
         """Legacy enabled withdrawn currencies still appear with enabled=true."""
@@ -211,6 +216,7 @@ class CurrencySettingsViewTest(IamTestCase):
         codes_by_key = {c["code"]: c for c in response.data["data"]}
         self.assertIn("FRF", codes_by_key)
         self.assertTrue(codes_by_key["FRF"]["enabled"])
+        self.assertFalse(codes_by_key["FRF"]["is_enableable"])
 
     def test_list_filter_enabled_true(self):
         with tenant_context(self.tenant):
@@ -923,8 +929,6 @@ class CurrencySettingsViewTest(IamTestCase):
                 self.assertFalse(entry["is_disableable"], f"{code} should not be disableable")
 
     def _enablement_coverage_dates(self):
-        from dateutil.relativedelta import relativedelta
-
         from api.utils import materialized_view_month_start
         from api.utils import to_date
 
@@ -1063,6 +1067,58 @@ class CurrencySettingsViewTest(IamTestCase):
         self.assertFalse(eur["enabled"])
         self.assertTrue(eur["is_enableable"])
 
+    @override_settings(ENHANCED_ORG_ADMIN=True, CURRENCY_URL="")
+    def test_is_enableable_matches_post_enable_outcome(self):
+        """GET is_enableable matches whether POST enable returns 200 or 400."""
+        retention_start, coverage_end = self._enablement_coverage_dates()
+        enable_url = reverse("currency-enabled-detail", kwargs={"code": "EUR"})
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+            MonthlyExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+            StaticExchangeRate.objects.filter(Q(base_currency="EUR") | Q(target_currency="EUR")).delete()
+
+        eur = self._get_currency_settings("EUR")
+        self.assertFalse(eur["is_enableable"])
+        blocked = self.client.post(enable_url, **self.headers)
+        self.assertEqual(blocked.status_code, status.HTTP_400_BAD_REQUEST)
+
+        with tenant_context(self.tenant):
+            self._create_static_pair("EUR", "USD", retention_start, coverage_end)
+
+        eur = self._get_currency_settings("EUR")
+        self.assertTrue(eur["is_enableable"])
+        enabled = self.client.post(enable_url, **self.headers)
+        self.assertEqual(enabled.status_code, status.HTTP_200_OK)
+
+    @override_settings(ENHANCED_ORG_ADMIN=True, CURRENCY_URL="")
+    def test_unfiltered_offline_list_does_not_query_per_currency(self):
+        """Offline catalog GET prefetches conversion coverage; query count does not grow with extra codes."""
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            UserSettings.objects.all().delete()
+
+        url = reverse("currency-list") + "?limit=500"
+        with CaptureQueriesContext(connection) as first:
+            response = self.client.get(url, **self.headers)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        first_mer = sum(1 for query in first.captured_queries if "monthly_exchange_rate" in query["sql"].lower())
+        self.assertEqual(first_mer, 1)
+
+        extra_codes = ["FRF", "ITL", "DEM", "ATS", "BEF"]
+        with tenant_context(self.tenant):
+            for code in extra_codes:
+                EnabledCurrency.objects.create(currency_code=code)
+        delete_value_from_cache(build_enabled_currency_codes_key(self.schema_name))
+
+        with CaptureQueriesContext(connection) as second:
+            response = self.client.get(url, **self.headers)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        second_mer = sum(1 for query in second.captured_queries if "monthly_exchange_rate" in query["sql"].lower())
+        self.assertEqual(second_mer, first_mer)
+        codes = {row["code"] for row in response.data["data"]}
+        self.assertTrue(set(extra_codes).issubset(codes))
+
 
 class EnabledCurrencyViewTest(IamTestCase):
     """Tests for POST/DELETE on settings/currency/enabled/<code>/."""
@@ -1088,6 +1144,16 @@ class EnabledCurrencyViewTest(IamTestCase):
             response = self.client.post(self._url("XXX"), **self.headers)
             self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
             self.assertFalse(EnabledCurrency.objects.filter(currency_code="XXX").exists())
+
+    @override_settings(ENHANCED_ORG_ADMIN=True)
+    def test_post_enable_rejects_already_enabled_inactive_currency(self):
+        """POST still rejects withdrawn codes that remain enabled in the catalog."""
+        with tenant_context(self.tenant):
+            EnabledCurrency.objects.create(currency_code="USD")
+            EnabledCurrency.objects.create(currency_code="FRF")
+            response = self.client.post(self._url("FRF"), **self.headers)
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertTrue(EnabledCurrency.objects.filter(currency_code="FRF").exists())
 
     @override_settings(CURRENCY_CATALOG_DENYLIST=frozenset({"KPW"}))
     def test_post_enable_rejects_denylisted_currency(self):
@@ -1464,8 +1530,6 @@ class EnabledCurrencyViewTest(IamTestCase):
     @override_settings(CURRENCY_URL="")
     def test_enable_currency_blocked_with_forward_only_static_coverage(self):
         """Forward-only static coverage is not enough to enable offline (COST-8669)."""
-        from dateutil.relativedelta import relativedelta
-
         from api.utils import materialized_view_month_start
         from api.utils import to_date
 
@@ -1493,8 +1557,6 @@ class EnabledCurrencyViewTest(IamTestCase):
     @override_settings(CURRENCY_URL="")
     def test_enable_currency_allowed_with_static_rate_coverage(self):
         """Enable succeeds offline when static rates cover required targets both ways."""
-        from dateutil.relativedelta import relativedelta
-
         from api.utils import materialized_view_month_start
         from api.utils import to_date
 

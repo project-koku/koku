@@ -8364,7 +8364,7 @@
                     },
                     "is_enableable": {
                         "type": "boolean",
-                        "description": "Whether POST /settings/currency/enabled/{code}/ would succeed for this currency. True when already enabled, when dynamic FX is available (CURRENCY_URL), or when static rates provide bidirectional conversion coverage to every required target (system default and account display currency) across the retained reporting window through next month. Do not infer this from static_rates being non-empty."
+                        "description": "Whether POST /settings/currency/enabled/{code}/ would succeed for this currency. False for withdrawn or denylisted codes even if they remain enabled in the catalog. True for active codes that are already enabled, when dynamic FX is available (CURRENCY_URL), or when stored monthly rates of any type (or static windows) provide bidirectional conversion coverage to every required target (system default and account display currency) across the retained reporting window through next month. Leftover monthly rows from prior dynamic use count. Do not infer this from static_rates being non-empty."
                     },
                     "static_rates": {
                         "type": "array",

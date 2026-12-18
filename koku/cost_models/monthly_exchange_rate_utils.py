@@ -81,6 +81,42 @@ def conversion_coverage(base_currency, target_currency, start_month, end_month):
     return True
 
 
+def prefetch_conversion_months(codes, targets, start_month, end_month):
+    """Return ``{(base, target, month_start)}`` covered by MER or a static window.
+
+    Same rule as ``_month_has_conversion``: a month is covered when a
+    ``MonthlyExchangeRate`` row exists for that month or a ``StaticExchangeRate``
+    window includes that month start. Two queries, independent of catalog size.
+    """
+    codes = {str(code).upper() for code in codes if code}
+    targets = {str(target).upper() for target in targets if target}
+    start = to_date(start_month).replace(day=1)
+    end = to_date(end_month).replace(day=1)
+    if not codes or not targets or start > end:
+        return set()
+
+    pair_filter = Q(base_currency__in=codes, target_currency__in=targets) | Q(
+        base_currency__in=targets, target_currency__in=codes
+    )
+    covered = set()
+    for base, target, effective in MonthlyExchangeRate.objects.filter(
+        pair_filter, effective_date__gte=start, effective_date__lte=end
+    ).values_list("base_currency", "target_currency", "effective_date"):
+        covered.add((base.upper(), target.upper(), to_date(effective).replace(day=1)))
+
+    for base, target, rate_start, rate_end in StaticExchangeRate.objects.filter(
+        pair_filter, start_date__lte=end, end_date__gte=start
+    ).values_list("base_currency", "target_currency", "start_date", "end_date"):
+        base = base.upper()
+        target = target.upper()
+        rate_start = to_date(rate_start)
+        rate_end = to_date(rate_end)
+        for month_start in _iter_month_starts(start, end):
+            if rate_start <= month_start <= rate_end:
+                covered.add((base, target, month_start))
+    return covered
+
+
 def _months_in_static_window(start_date, end_date):
     """Months to materialize for a static rate: retention through the rate's end month.
 

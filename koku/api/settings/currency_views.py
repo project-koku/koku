@@ -25,6 +25,7 @@ from api.currency.currencies import get_dynamic_rate_currencies
 from api.currency.currencies import get_enabled_currency_codes
 from api.currency.currencies import is_active_iso_currency
 from api.currency.currencies import is_valid_iso_currency
+from api.currency.utils import build_enablement_coverage
 from api.currency.utils import currency_conversion_ready
 from api.currency.utils import dynamic_fx_available
 from api.currency.utils import enablement_blocked_detail
@@ -315,6 +316,7 @@ class CurrencySettingsView(APIView):
         month_start = date_helper.this_month_start.date()
         month_end = date_helper.this_month_end.date()
         fx_available = dynamic_fx_available()
+        coverage = None if fx_available else build_enablement_coverage(sorted_codes)
 
         result = []
         for code in sorted_codes:
@@ -335,8 +337,10 @@ class CurrencySettingsView(APIView):
             # Disabled currencies are always toggleable so the UI can re-enable them.
             # Enabled currencies stay False when sole-enabled or blocked by a dependency.
             info["is_disableable"] = (not is_enabled) or (not only_one_enabled and code not in non_disableable)
-            # Matches POST /settings/currency/enabled/{code}/ (already-enabled is a no-op).
-            info["is_enableable"] = is_enabled or fx_available or currency_conversion_ready(code)
+            # Matches POST /settings/currency/enabled/{code}/, including the active-currency check.
+            info["is_enableable"] = (code in active_codes) and (
+                is_enabled or fx_available or currency_conversion_ready(code, coverage=coverage)
+            )
             result.append(info)
 
         return ListPaginator(result, request).paginated_response
