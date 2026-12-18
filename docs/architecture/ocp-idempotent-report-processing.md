@@ -17,7 +17,7 @@ The design has two layers:
 |---|---|
 | **Jira** | [COST-8751](https://redhat.atlassian.net/browse/COST-8751) (impact analysis and design discussion in the comments) |
 | **Reproducer** | [PR #6538](https://github.com/project-koku/koku/pull/6538), [`test_repeated_report_processing.py`](../../koku/masu/test/processor/ocp/test_repeated_report_processing.py) |
-| **Status** | Phase 1 and Phase 2 (part id, SaaS) implemented behind flags in PR #6538; Phase 2 on-prem pending the `report_part` migration |
+| **Status** | Phase 1 implemented behind a flag (PR #6538, SaaS Kafka listener only); Phase 2 proposed |
 | **Prerequisite reading** | [`csv-processing-ocp.md`](csv-processing-ocp.md) (daily split, Parquet conversion), [`payload_landing.md`](payload_landing.md) (staged ingress), [`onprem_data_flow.md`](../onprem_data_flow.md) |
 
 ---
@@ -57,18 +57,18 @@ flowchart LR
     D2 --> E
 ```
 
-1. [`divide_csv_daily()`](../../koku/masu/processor/ocp/staged_payloads/processing.py#L108-L169)
+1. [`divide_csv_daily()`](../../koku/masu/processor/ocp/staged_payloads/processing.py#L96-L142)
    names each daily file `{report_type}.{day}.{manifest_id}.{counter}.csv`, where `counter` is
    `manifest.report_tracker[f"{report_type}.{day}.{manifest_id}"]`, incremented on every split.
    Both listener paths (legacy and staged) call it through `extract_payload`.
 2. SaaS: the Parquet object name is the daily file stem plus a chunk suffix (`_{i}.parquet`,
    `_daily_{i}.parquet`) in
-   [`convert_csv_to_parquet()`](../../koku/masu/processor/parquet/parquet_report_processor.py#L469-L557)
-   and [`create_daily_parquet()`](../../koku/masu/processor/parquet/parquet_report_processor.py#L559-L570).
+   [`convert_csv_to_parquet()`](../../koku/masu/processor/parquet/parquet_report_processor.py#L465-L553)
+   and [`create_daily_parquet()`](../../koku/masu/processor/parquet/parquet_report_processor.py#L555-L566).
    A second pass writes new object names.
-3. The pre-write cleanup ([`_delete_old_data()`](../../koku/masu/processor/parquet/parquet_report_processor.py#L680-L707))
+3. The pre-write cleanup ([`_delete_old_data()`](../../koku/masu/processor/parquet/parquet_report_processor.py#L672-L699))
    runs once per `{type}.{day}.{manifest}` (the `s3_parquet_cleared_tracker` key), and its filter
-   [`select_ocp_s3_parquet_keys_to_clear()`](../../koku/masu/util/aws/common.py#L717) never deletes
+   [`select_ocp_s3_parquet_keys_to_clear()`](../../koku/masu/util/aws/common.py#L690) never deletes
    objects of the current manifest, because size-split parts of one manifest share the day and must
    coexist. The post-write dedup
    ([`deduplicate_s3_objects_by_metadata()`](../../koku/masu/util/ocp/common.py#L892)) also only
@@ -116,7 +116,7 @@ Summarised; details are in the COST-8751 comments.
 
 The only duplicate check is
 [`record_report_status()`](../../koku/masu/processor/tasks.py#L430-L457), called per report file in
-[`extract_payload()`](../../koku/masu/processor/ocp/staged_payloads/processing.py#L513-L529) before
+[`extract_payload()`](../../koku/masu/processor/ocp/staged_payloads/processing.py#L478-L494) before
 the daily split. It skips a file only when `completed_datetime` is set. Two pods processing the same
 payload seconds apart both find it empty, both split and both write.
 [`_process_report_file()`](../../koku/masu/processor/_tasks/process.py#L58-L60) then sets
@@ -170,9 +170,17 @@ payload.
 
 ### Limits
 
-- Legacy listener only. On the staged path extraction and processing are separate Celery tasks
+- Legacy Kafka listener only, so in practice SaaS only. On the staged path extraction and
+  processing are separate Celery tasks
   ([`process_staged.py`](../../koku/masu/processor/ocp/staged_payloads/process_staged.py)), so a
-  session lock cannot span them; the staged path relies on Phase 2.
+  session lock cannot span them; outside a lock scope `try_lock_payload()` takes no lock.
+- On-prem is not covered. Deployments from the operator have no Kafka: uploads arrive through the
+  direct upload endpoint ([`onprem_upload.py`](../../koku/api/onprem_upload.py)) and take the staged
+  path. The staged path claims rows per `request_id`
+  ([`claim.py`](../../koku/masu/external/downloader/ocp/payload_landing/claim.py)), so the same
+  tarball uploaded twice (two request ids) can still be processed concurrently there. A duplicate
+  check at staged registration (same manifest uuid and report files already pending or processing)
+  is the staged counterpart of this lock; it also covers SaaS once the staged listener flag is on.
 - Does not cover a retry after a partial write of the same delivery; Phase 2 does.
 - Behind its own enablement flag (IQ-1).
 
@@ -204,7 +212,7 @@ flowchart LR
 
 ### Part id (both deployments)
 
-In [`divide_csv_daily()`](../../koku/masu/processor/ocp/staged_payloads/processing.py#L108-L169),
+In [`divide_csv_daily()`](../../koku/masu/processor/ocp/staged_payloads/processing.py#L96-L142),
 with the flag on:
 
 ```python
@@ -214,7 +222,7 @@ day_file = f"{report_type}.{day}.{manifest_id}.{part_id}.csv"
 
 The `report_tracker` update stays as it is (D7). The returned metadata gains `report_part`
 (`part_id`) and `source_file` (the original base name), carried into `ocp_files_to_process` by
-[`create_daily_archives()`](../../koku/masu/processor/ocp/staged_payloads/processing.py#L172-L226)
+[`create_daily_archives()`](../../koku/masu/processor/ocp/staged_payloads/processing.py#L145-L191)
 next to `meta_reportdatestart` and `meta_reportnumhours`.
 
 The archived daily CSV in S3 (`copy_local_report_file_to_s3_bucket`) gets the same stable name, so
@@ -222,14 +230,13 @@ a repeated pass overwrites it as well.
 
 ### SaaS (S3 and Trino)
 
-- [`get_metadata()`](../../koku/masu/processor/parquet/parquet_report_processor.py#L608-L616) adds
+- [`get_metadata()`](../../koku/masu/processor/parquet/parquet_report_processor.py#L604-L609) adds
   `ReportPart` and `SourceFile` to the object metadata (traceability; the prune does not need it).
-- After the raw and daily Parquet files of a daily file are written
-  ([`_prune_report_part()`](../../koku/masu/processor/parquet/parquet_report_processor.py)), list the
-  raw and daily Parquet paths and delete objects whose name starts with the daily file stem
-  (`{type}.{day}.{manifest}.{part_id}_`) and that this processor did not write in this attempt
-  (`written_s3_keys`). The name prefix identifies the part without reading object metadata. The
-  OCP-on-cloud (`openshift`) path is not pruned: the OCP writer does not write there.
+- After the raw and daily Parquet files of a daily file are written, list the raw and daily
+  Parquet paths and delete objects whose name starts with the daily file stem
+  (`{type}.{day}.{manifest}.{part_id}_`) and that were not written in this attempt. The name prefix
+  identifies the part without reading object metadata. The OCP-on-cloud (`openshift`) path needs
+  no pruning: the OCP writer does not write there.
 - No change to the pre-write cleanup or the post-write dedup: they keep handling other manifests.
 - No Trino schema change.
 
@@ -390,4 +397,4 @@ To add with Phase 2:
 |------|--------|
 | 2026-12-18 | Initial design (COST-8751) |
 | 2026-12-18 | Added Phase 1 (session advisory lock per payload on the legacy listener); on-prem Phase 2 uses a session lock with the existing writer; D9 |
-| 2026-12-18 | Implementation notes: 64-bit lock key from sha256 (a collision would skip a payload); prune limited to the raw and daily paths |
+| 2026-12-18 | Phase 1 implemented (PR #6538): 64-bit lock key from sha256 (a collision would skip a payload); scope limited to the Kafka listener (SaaS); on-prem staged path noted as not covered |

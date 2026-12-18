@@ -27,11 +27,9 @@ from model_bakery import baker
 
 from api.provider.models import Provider
 from api.utils import DateHelper
-from masu.processor import OCP_IDEMPOTENT_REPORT_PARTS_FLAG
 from masu.processor.ocp.staged_payloads import processing
 from masu.processor.parquet.parquet_report_processor import ParquetReportProcessor
 from masu.test import MasuTestCase
-from masu.util.ocp import common as ocp_utils
 from reporting.provider.ocp.self_hosted_models import OCPStorageUsageLineItem
 from reporting.provider.ocp.self_hosted_models import OCPStorageUsageLineItemDaily
 from reporting_common.models import CostUsageReportManifest
@@ -166,17 +164,6 @@ class RepeatedReportProcessingTest(MasuTestCase):
         engine_patch = patch("sqlalchemy.create_engine", side_effect=_create_engine_in_caller_transaction)
         engine_patch.start()
         self.addCleanup(engine_patch.stop)
-        # The daily CSV archive upload is not under test.
-        csv_upload_patch = patch("masu.processor.ocp.staged_payloads.processing.copy_local_report_file_to_s3_bucket")
-        csv_upload_patch.start()
-        self.addCleanup(csv_upload_patch.stop)
-        self.flags = {OCP_IDEMPOTENT_REPORT_PARTS_FLAG: True}
-        flag_patch = patch(
-            "masu.processor.ocp.staged_payloads.processing.is_feature_flag_enabled_by_schema",
-            side_effect=lambda schema, flag, **kwargs: self.flags.get(flag, False),
-        )
-        flag_patch.start()
-        self.addCleanup(flag_patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.report_dir = Path(self.tmp.name)
@@ -188,44 +175,29 @@ class RepeatedReportProcessingTest(MasuTestCase):
         _storage_report_frame(self.day).to_csv(path, index=False)
         return path
 
-    def _payload_info(self, original_report):
-        manifest = ocp_utils.Manifest(
-            uuid=self.manifest.assembly_id,
-            manifest_id=self.manifest.id,
-            cluster_id=self.ocp_cluster_id,
-            date=self.day,
-            files=[original_report.name],
-            hours_per_day={self.day_str: HOURS},
-        )
-        return ocp_utils.PayloadInfo(
-            request_id=str(uuid.uuid4()),
-            manifest=manifest,
-            source_id=1,
-            provider_uuid=self.ocp_provider_uuid,
-            provider_type=Provider.PROVIDER_OCP,
-            cluster_alias="test-cluster",
-            account_id="10001",
-            org_id="1234567",
-            schema_name=self.schema,
-            trino_schema=self.schema,
-        )
-
-    def _split(self, original_report):
-        """Split the report into daily files the way extract_payload does."""
-        return processing.create_daily_archives(self._payload_info(original_report), original_report, {})
-
     def _process(self, original_report):
-        """One processing pass: daily split (create_daily_archives), then convert each daily file.
+        """One processing pass: split into daily files, then convert each daily file.
 
-        The report processing task runs ParquetReportProcessor per daily file with the metadata
-        create_daily_archives returns (ocp_files_to_process).
+        Mirrors create_daily_archives (daily split and per-file metadata) followed by the
+        report processing task, which runs ParquetReportProcessor per daily file.
         """
-        daily_files = self._split(original_report)
-        for filepath, meta in daily_files.items():
+        daily_files = processing.divide_csv_daily(
+            original_report,
+            self.manifest.id,
+            {self.day_str: HOURS},
+            data_frame=processing.get_data_frame(original_report),
+        )
+        for daily_file in daily_files:
+            filepath = daily_file["filepath"]
             context = {
                 "tracing_id": str(uuid.uuid4()),
                 "start_date": self.day_str,
-                "ocp_files_to_process": {filepath.stem: meta},
+                "ocp_files_to_process": {
+                    filepath.stem: {
+                        "meta_reportdatestart": str(daily_file["date"].date()),
+                        "meta_reportnumhours": str(daily_file["num_hours"]),
+                    }
+                },
             }
             processor = ParquetReportProcessor(
                 schema_name=self.schema,
@@ -236,7 +208,7 @@ class RepeatedReportProcessingTest(MasuTestCase):
                 context=context,
             )
             self.assertTrue(processor.convert_to_parquet())
-        return sorted(filepath.name for filepath in daily_files)
+        return [daily_file["filepath"].name for daily_file in daily_files]
 
     def _onprem_row_counts(self):
         with schema_context(self.schema):
@@ -258,6 +230,8 @@ class RepeatedReportProcessingTest(MasuTestCase):
             patch.object(ParquetReportProcessor, "create_parquet_table"),
         ]
 
+    # Fixed by the stable report part id (COST-8751 phase 2), which follows in a separate PR.
+    @unittest.expectedFailure
     def test_repeated_split_produces_the_same_daily_file_names(self):
         """A second split of the same report must name its daily files like the first one.
 
@@ -265,38 +239,12 @@ class RepeatedReportProcessingTest(MasuTestCase):
         second pass means the second copy is stored next to the first instead of replacing it.
         """
         original = self._write_original_report()
-        first = self._split(original)
-        second = self._split(original)
-        self.assertEqual(sorted(f.name for f in first), sorted(f.name for f in second))
-        meta = next(iter(second.values()))
-        self.assertEqual(meta["report_part"], processing.report_part_id(original))
-        self.assertEqual(meta["source_file"], original.name)
+        frame = processing.get_data_frame(original)
+        first = processing.divide_csv_daily(original, self.manifest.id, {self.day_str: HOURS}, data_frame=frame)
+        second = processing.divide_csv_daily(original, self.manifest.id, {self.day_str: HOURS}, data_frame=frame)
+        self.assertEqual([f["filepath"].name for f in first], [f["filepath"].name for f in second])
 
-    def test_split_without_flag_keeps_counter_names(self):
-        """With the flag off, the daily file names keep the per-split counter (legacy behaviour)."""
-        self.flags[OCP_IDEMPOTENT_REPORT_PARTS_FLAG] = False
-        original = self._write_original_report()
-        first = self._split(original)
-        second = self._split(original)
-        prefix = f"storage_usage.{self.day_str}.{self.manifest.id}"
-        self.assertEqual([f.name for f in first], [f"{prefix}.0.csv"])
-        self.assertEqual([f.name for f in second], [f"{prefix}.1.csv"])
-        self.assertNotIn("report_part", next(iter(second.values())))
-
-    def test_report_part_id_depends_on_the_file_name_only(self):
-        """The part id ignores the per-attempt directory and differs between size-split files."""
-        name = f"{self.manifest.assembly_id}-cm-openshift-storage-usage-{self.day:%Y%m}.0.csv"
-        self.assertEqual(
-            processing.report_part_id(Path("/tmp/a") / name), processing.report_part_id(Path("/tmp/b") / name)
-        )
-        self.assertNotEqual(
-            processing.report_part_id(Path("/tmp/a") / name),
-            processing.report_part_id(Path("/tmp/a") / name.replace(".0.csv", ".1.csv")),
-        )
-        self.assertRegex(processing.report_part_id(Path(name)), r"^[0-9a-f]{16}$")
-
-    # The on-prem part of the fix (per-part delete under a session lock) needs the report_part
-    # column, which comes in a separate migration PR; until then the rows are still duplicated.
+    # Fixed by the stable report part id (COST-8751 phase 2), which follows in a separate PR.
     @unittest.expectedFailure
     @override_settings(ONPREM=True)
     def test_onprem_processing_same_report_twice_does_not_duplicate_rows(self):
@@ -309,6 +257,8 @@ class RepeatedReportProcessingTest(MasuTestCase):
         self._process(original)
         self.assertEqual(self._onprem_row_counts(), after_first)
 
+    # Fixed by the stable report part id (COST-8751 phase 2), which follows in a separate PR.
+    @unittest.expectedFailure
     @override_settings(ONPREM=False)
     def test_saas_processing_same_report_twice_does_not_duplicate_objects(self):
         """SaaS: the second pass must overwrite the first pass's Parquet objects, not add new ones."""
@@ -346,36 +296,3 @@ class RepeatedReportProcessingTest(MasuTestCase):
         after_first = fake_s3.keys_for(self.day_str)
         self._process(self._write_original_report(part=1))
         self.assertEqual(len(fake_s3.keys_for(self.day_str)), 2 * len(after_first))
-
-    @override_settings(ONPREM=False)
-    def test_saas_repeated_pass_prunes_leftover_chunks_of_the_part(self):
-        """SaaS: chunks of the part that the repeated pass did not write are removed."""
-        fake_s3 = FakeS3()
-        for p in self._saas_patches(fake_s3):
-            p.start()
-            self.addCleanup(p.stop)
-
-        original = self._write_original_report()
-        self._process(original)
-        after_first = fake_s3.keys_for(self.day_str)
-        raw_key = next(key for key in after_first if "/daily/" not in key)
-        leftover = raw_key.replace("_0.parquet", "_7.parquet")
-        fake_s3.objects[leftover] = dict(fake_s3.objects[raw_key])
-
-        self._process(original)
-        self.assertNotIn(leftover, fake_s3.objects)
-        self.assertEqual(fake_s3.keys_for(self.day_str), after_first)
-
-    @override_settings(ONPREM=False)
-    def test_saas_objects_carry_the_report_part(self):
-        """SaaS: Parquet objects record the part id and the original report file name."""
-        fake_s3 = FakeS3()
-        for p in self._saas_patches(fake_s3):
-            p.start()
-            self.addCleanup(p.stop)
-
-        original = self._write_original_report()
-        self._process(original)
-        for key in fake_s3.keys_for(self.day_str):
-            self.assertEqual(fake_s3.objects[key]["reportpart"], processing.report_part_id(original))
-            self.assertEqual(fake_s3.objects[key]["sourcefile"], original.name)

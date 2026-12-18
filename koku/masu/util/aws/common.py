@@ -562,33 +562,6 @@ def _get_s3_objects(s3_path):
     return s3_resource.Bucket(settings.S3_BUCKET_NAME).objects.filter(Prefix=s3_path)
 
 
-def get_s3_keys_with_name_prefix(request_id, s3_path, name_prefix, context=None) -> list[str]:
-    """Return keys under ``s3_path`` whose object name (last path segment) starts with ``name_prefix``.
-
-    Lists keys only; object metadata is not read. Returns an empty list when the listing fails.
-    """
-    if not s3_path:
-        return []
-    try:
-        return [
-            obj_summary.key
-            for obj_summary in _get_s3_objects(s3_path)
-            if obj_summary.key.rsplit("/", 1)[-1].startswith(name_prefix)
-        ]
-    except (EndpointConnectionError, ClientError) as err:
-        LOG.warning(
-            log_json(
-                request_id,
-                msg="unable to list objects in bucket",
-                context=context or {},
-                bucket=settings.S3_BUCKET_NAME,
-                s3_path=s3_path,
-            ),
-            exc_info=err,
-        )
-    return []
-
-
 def get_or_clear_daily_s3_by_date(csv_s3_path, provider_uuid, start_date, end_date, manifest_id, context, request_id):
     """
     Fetches latest processed date based on daily csv files and clears relevant s3 files
