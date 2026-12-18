@@ -167,6 +167,66 @@ class OCPReportDBAccessorTest(MasuTestCase):
         delete_days = mock_delete.call_args.args[0]
         self.assertEqual(delete_days, ("01", "02", "03", "04", "05"))
 
+    @staticmethod
+    def _ocp_daily_summary_trino_sql():
+        """Read the Trino OCP daily summary template regardless of the ONPREM mode."""
+        return pkgutil.get_data(
+            "masu.database",
+            "trino_sql/openshift/reporting_ocpusagelineitem_daily_summary.sql",
+        ).decode("utf-8")
+
+    def test_ocp_daily_summary_sql_gates_unmounted_pvc_request_pricing(self):
+        """COST-8696: the COALESCE division is flag-gated in Trino; on-prem keeps it unconditional."""
+        sql_template = self._ocp_daily_summary_trino_sql()
+        self.assertIn("{%- if unmounted_pvc_request_pricing %}", sql_template)
+        self.assertIn("/ COALESCE(max(nc.node_count), 1)", sql_template)
+        # Legacy branch stays until the flag has been ON in production for a billing cycle.
+        self.assertIn("/ max(nc.node_count) as volume_request_storage_byte_seconds", sql_template)
+        self_hosted_sql = pkgutil.get_data(
+            "masu.database",
+            "self_hosted_sql/openshift/reporting_ocpusagelineitem_daily_summary.sql",
+        ).decode("utf-8")
+        self.assertIn("/ COALESCE(max(nc.node_count), 1)", self_hosted_sql)
+
+    @patch("masu.database.ocp_report_db_accessor.is_feature_flag_enabled_by_schema", return_value=True)
+    @patch("masu.database.ocp_report_db_accessor.trino_table_exists", return_value=True)
+    @patch.object(OCPReportDBAccessor, "delete_ocp_hive_partition_by_day")
+    @patch.object(OCPReportDBAccessor, "_execute_trino_multipart_sql_query")
+    def test_populate_line_item_daily_summary_unmounted_pvc_pricing_enabled(self, mock_exec, mock_delete, *_mocks):
+        """COST-8696: flag ON renders the COALESCE division that preserves unmounted PVC request."""
+        start_date = self.dh.this_month_start
+        end_date = start_date.replace(day=5)
+        with self.accessor as acc:
+            acc.populate_line_item_daily_summary_table_trino(
+                start_date, end_date, 1, "cluster", "alias", self.ocp_provider_uuid
+            )
+        bind_params = mock_exec.call_args.kwargs["bind_params"]
+        self.assertTrue(bind_params["unmounted_pvc_request_pricing"])
+        # Render the Trino template explicitly so the assertion is mode-independent:
+        # under ONPREM the method renders the self_hosted template, where the
+        # COALESCE division is already unconditional.
+        rendered, _binds = self.accessor.trino_prepare_query(self._ocp_daily_summary_trino_sql(), bind_params)
+        self.assertIn("COALESCE(max(nc.node_count), 1)", rendered)
+        self.assertNotIn("/ max(nc.node_count) as", rendered)
+
+    @patch("masu.database.ocp_report_db_accessor.is_feature_flag_enabled_by_schema", return_value=False)
+    @patch("masu.database.ocp_report_db_accessor.trino_table_exists", return_value=True)
+    @patch.object(OCPReportDBAccessor, "delete_ocp_hive_partition_by_day")
+    @patch.object(OCPReportDBAccessor, "_execute_trino_multipart_sql_query")
+    def test_populate_line_item_daily_summary_unmounted_pvc_pricing_disabled(self, mock_exec, mock_delete, *_mocks):
+        """COST-8696: flag OFF keeps the legacy division so the rollout stays reversible."""
+        start_date = self.dh.this_month_start
+        end_date = start_date.replace(day=5)
+        with self.accessor as acc:
+            acc.populate_line_item_daily_summary_table_trino(
+                start_date, end_date, 1, "cluster", "alias", self.ocp_provider_uuid
+            )
+        bind_params = mock_exec.call_args.kwargs["bind_params"]
+        self.assertFalse(bind_params["unmounted_pvc_request_pricing"])
+        rendered, _binds = self.accessor.trino_prepare_query(self._ocp_daily_summary_trino_sql(), bind_params)
+        self.assertNotIn("COALESCE(max(nc.node_count), 1)", rendered)
+        self.assertIn("/ max(nc.node_count) as", rendered)
+
     @patch("masu.database.ocp_report_db_accessor.trino_table_exists", return_value=True)
     def test_populate_line_item_daily_summary_table_trino_exception_warn(self, mock_table_exists):
         """
