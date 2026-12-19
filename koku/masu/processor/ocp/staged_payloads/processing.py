@@ -44,11 +44,12 @@ from masu.processor import is_feature_flag_enabled_by_schema
 from masu.processor import OCP_INGRESS_ENFORCE_PAYLOAD_LIMITS_FLAG
 from masu.processor import OCP_PAYLOAD_PROCESSING_LOCK_FLAG
 from masu.processor._tasks.process import _process_report_file
+from masu.processor.ocp.staged_payloads.payload_lock import PayloadInProgressError
 from masu.processor.ocp.staged_payloads.payload_lock import try_lock_payload
 from masu.processor.tasks import record_all_manifest_files
 from masu.processor.tasks import record_report_status
 from masu.processor.tasks import summarize_reports
-from masu.prometheus_stats import OCP_PAYLOAD_LOCK_SKIPPED_COUNTER
+from masu.prometheus_stats import OCP_PAYLOAD_LOCK_CONTENDED_COUNTER
 from masu.util.aws.common import copy_local_report_file_to_s3_bucket
 from masu.util.common import get_path_prefix
 from masu.util.ocp import common as utils
@@ -416,9 +417,9 @@ def extract_payload(payload_path, request_id, b64_identity, context, local_repor
     payload_files = extract_tarball_to_directory(request_id, payload_path, context)
     if is_feature_flag_enabled_by_schema(schema_name, OCP_PAYLOAD_PROCESSING_LOCK_FLAG, dev_fallback=True):
         payload_report_files = [name for name in manifest.files if name in payload_files]
-        if not try_lock_payload(manifest.uuid, payload_report_files, context):
-            OCP_PAYLOAD_LOCK_SKIPPED_COUNTER.inc()
-            return [], manifest.uuid
+        if not try_lock_payload(source.koku_uuid, manifest.uuid, payload_report_files, context):
+            OCP_PAYLOAD_LOCK_CONTENDED_COUNTER.inc()
+            raise PayloadInProgressError(f"payload of manifest {manifest.uuid} is being processed by another worker")
     manifest_path = utils.get_manifest_member_name(payload_files)
     full_manifest_path = utils.resolve_path_within_base(payload_path.parent, manifest_path)
 

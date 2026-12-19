@@ -56,6 +56,7 @@ from masu.processor import INGRESS_DEAD_LETTER_QUEUE_FLAG
 from masu.processor import INGRESS_STAGING_LISTENER_FLAG
 from masu.processor import is_feature_flag_enabled_by_schema
 from masu.processor.ocp.staged_payloads.payload_lock import payload_lock_scope
+from masu.processor.ocp.staged_payloads.payload_lock import PayloadInProgressError
 from masu.processor.ocp.staged_payloads.processing import extract_payload
 from masu.processor.ocp.staged_payloads.processing import ExtractedReportsOutcome
 from masu.processor.ocp.staged_payloads.processing import process_extracted_reports
@@ -362,6 +363,9 @@ def legacy_message_processing(request_id, value, context):
             msg = f"Unable to extract payload, db closed. {type(error).__name__}: {error}"
             LOG.warning(log_json(request_id, msg=msg, context=context))
             raise KafkaMsgHandlerError(msg) from error
+        except PayloadInProgressError as error:
+            # Not committed: the listener rewinds and retries until the other worker is done (COST-8751).
+            raise KafkaMsgHandlerError(str(error)) from error
         except Exception as error:  # noqa
             traceback.print_exc()
             msg = f"Unable to extract payload. Error: {type(error).__name__}: {error}"

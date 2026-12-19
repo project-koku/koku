@@ -11,10 +11,16 @@ listener pods then process it at the same time. Both pass the ``completed_dateti
 ``process_messages`` opens a scope with ``payload_lock_scope``; ``extract_payload`` calls
 ``try_lock_payload`` once it knows which report files the payload carries. The lock is a
 session-scoped PostgreSQL advisory lock held until the scope ends, so it covers extraction and
-line item processing, which run in the same thread and database session on the legacy path. When
-the holder dies, its connection closes and PostgreSQL releases the lock, so a redelivered message
-can process the payload. Outside a scope (the staged ingress path, which extracts and processes in
-separate Celery tasks) no lock is taken.
+line item processing, which run in the same thread and database session on the legacy path.
+
+A delivery that finds the payload locked is not dropped: ``extract_payload`` raises
+``PayloadInProgressError`` and the listener rewinds the Kafka offset, so the delivery is retried
+until the holder finishes (the files it completed are then skipped by ``record_report_status``) or
+dies (PostgreSQL releases its session lock and the retry processes the payload). The offset is
+never committed for a delivery that did no work.
+
+Outside a scope (the staged ingress path, which extracts and processes in separate Celery tasks)
+no lock is taken.
 
 Design: docs/architecture/ocp-idempotent-report-processing.md
 """
@@ -32,19 +38,26 @@ LOG = logging.getLogger(__name__)
 
 LOCK_NAMESPACE = "ocp_payload"
 
+
+class PayloadInProgressError(Exception):
+    """Another worker is processing the same payload; retry the delivery later."""
+
+
 _held_keys = contextvars.ContextVar("ocp_payload_lock_held_keys", default=None)
 
 
-def payload_lock_key(manifest_uuid, report_files):
+def payload_lock_key(provider_uuid, manifest_uuid, report_files):
     """Return the 64-bit advisory lock key for one payload.
 
-    The key covers the manifest and the report files in this payload: duplicates of the same
-    payload share it, and size-split payloads of one manifest (one file per tarball) do not.
-    A 64-bit key from sha256 keeps collisions between different payloads, which would make one of
-    them be skipped, negligible.
+    The key covers the provider the payload was resolved to, the manifest and the report files in
+    this payload: duplicates of the same payload share it; size-split payloads of one manifest (one
+    file per tarball) and uploads resolved to different providers do not. A 64-bit key from sha256
+    keeps collisions between different payloads, which would delay one of them, negligible.
     """
     files = "\n".join(sorted(str(name) for name in report_files))
-    digest = hashlib.sha256(f"{LOCK_NAMESPACE}\n{manifest_uuid}\n{files}".encode(), usedforsecurity=False).digest()
+    digest = hashlib.sha256(
+        f"{LOCK_NAMESPACE}\n{provider_uuid}\n{manifest_uuid}\n{files}".encode(), usedforsecurity=False
+    ).digest()
     return int.from_bytes(digest[:8], "big", signed=True)
 
 
@@ -61,7 +74,7 @@ def payload_lock_scope():
             _unlock(key)
 
 
-def try_lock_payload(manifest_uuid, report_files, context=None):
+def try_lock_payload(provider_uuid, manifest_uuid, report_files, context=None):
     """Try to take the payload lock; return False when another session holds it.
 
     Returns True without locking when called outside ``payload_lock_scope``.
@@ -69,7 +82,7 @@ def try_lock_payload(manifest_uuid, report_files, context=None):
     held = _held_keys.get()
     if held is None:
         return True
-    key = payload_lock_key(manifest_uuid, report_files)
+    key = payload_lock_key(provider_uuid, manifest_uuid, report_files)
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_try_advisory_lock(%s)", [key])
         acquired = cursor.fetchone()[0]
@@ -79,7 +92,7 @@ def try_lock_payload(manifest_uuid, report_files, context=None):
         LOG.info(
             log_json(
                 manifest_uuid,
-                msg="payload is being processed by another worker, skipping",
+                msg="payload is being processed by another worker, retrying later",
                 context=context or {},
                 report_files=sorted(str(name) for name in report_files),
             )

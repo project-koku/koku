@@ -8,8 +8,9 @@ copies, so usage and cost model cost for that day are doubled.
 The design has two layers:
 
 1. **Phase 1, mitigation:** a session-scoped PostgreSQL advisory lock per payload on the legacy
-   Kafka listener, so a second, concurrent processing of the same payload is skipped. No schema
-   change; the pattern is already used for cost model runs.
+   Kafka listener, so a second, concurrent delivery of the same payload waits for the first (it is
+   retried, not processed in parallel). No schema change; the pattern is already used for cost
+   model runs.
 2. **Phase 2, fix:** idempotent writes, so any repeated processing (retries, redelivery, the staged
    path) replaces the earlier copy instead of adding to it.
 
@@ -35,7 +36,7 @@ A report file is processed more than once when the same payload is delivered aga
   retries on any exception, up to `MAX_UPDATE_RETRIES`.
 
 Delivery is at least once in all of these, so the write path has to be idempotent (Phase 2).
-Skipping a concurrent second pass (Phase 1) removes the most frequent production case quickly, but
+Serialising a concurrent second pass (Phase 1) removes the most frequent production case quickly, but
 cannot be the correctness guarantee on its own: it does not cover retries after a partial write or
 the staged path.
 
@@ -110,7 +111,7 @@ Summarised; details are in the COST-8751 comments.
 
 ---
 
-## Phase 1: skip concurrent processing of the same payload
+## Phase 1: serialise concurrent processing of the same payload
 
 ### Today
 
@@ -130,23 +131,33 @@ handling of one payload on the legacy listener, the same pattern as
 session lock in
 [`ocp_report_db_accessor.py`](../../koku/masu/database/ocp_report_db_accessor.py#L812-L840).
 
-- **Key:** one 64-bit key, the first 8 bytes of sha256 over the namespace, the manifest uuid and
-  the sorted report file names of this payload
-  ([`payload_lock_key()`](../../koku/masu/processor/ocp/staged_payloads/payload_lock.py)). A
-  collision between two different payloads would make one of them be skipped, so the key is wider
-  than the two 32-bit `hashtext` values the cost model run lock uses (where a collision only waits).
+- **Key:** one 64-bit key, the first 8 bytes of sha256 over the namespace, the provider the
+  payload was resolved to, the manifest uuid and the sorted report file names of this payload
+  ([`payload_lock_key()`](../../koku/masu/processor/ocp/staged_payloads/payload_lock.py)).
   Duplicates of the same payload contend for the same lock. Size-split payloads of one manifest
-  carry different files, so they get different keys and keep processing in parallel.
-- **Scope:** [`process_messages()`](../../koku/masu/external/kafka_msg_handler.py#L424-L456) opens a
+  carry different files, so they get different keys and keep processing in parallel. The provider
+  is part of the key because the manifest uuid and file names come from the upload: two uploads
+  resolved to different providers (or organisations) never wait on each other.
+- **Scope:** [`process_messages()`](../../koku/masu/external/kafka_msg_handler.py#L428-L460) opens a
   lock scope (context manager) around `handle_message()` and `process_extracted_reports()`.
   `extract_payload()` takes the lock through that scope as soon as the manifest is read, before the
   `record_report_status()` check; the scope releases it in `finally`. On the legacy path extraction
   and processing run in the same thread and the same database session, so one session lock covers
   both.
-- **Not acquired:** skip the payload without waiting and confirm it like an already processed
-  payload; log "payload is being processed by another worker" and count it in a metric. Waiting
-  would block the partition consumer and risk exceeding the Kafka `max.poll.interval.ms`.
-- **Acquired:** the existing `completed_datetime` check still skips a payload that finished earlier.
+- **Not acquired:** `extract_payload()` raises `PayloadInProgressError`;
+  `legacy_message_processing()` turns it into a retryable `KafkaMsgHandlerError`, so
+  `listen_for_messages()` rewinds the offset and retries after `RETRY_SECONDS` instead of
+  committing. Log "payload is being processed by another worker, retrying later" and count it in
+  `ocp_payload_lock_contended_total`. The listener does not block on the lock: blocking could
+  exceed the Kafka `max.poll.interval.ms`, while rewinding keeps polling. The retry downloads the
+  payload again; duplicate deliveries are rare, so this cost is accepted.
+- **Why not skip and commit:** the delivery would be retired without doing its work. If the holder
+  then fails (or the partition was reassigned and the holder dies after losing it), nothing retries
+  the payload. Its Resource Optimization files, which are shipped after the lock is taken, would
+  also be dropped.
+- **Acquired:** the existing `completed_datetime` check skips the files the holder completed, so
+  a retry after the holder finished does no work; after a holder failure it processes the files
+  that were not completed.
 
 ### Why an advisory lock rather than a timestamp claim
 
@@ -162,9 +173,10 @@ payload.
 
 | Situation | Behaviour |
 |-----------|-----------|
-| Second pod receives the same payload while the first processes it | Lock not acquired; payload skipped |
-| Holder pod is killed | Connection closes, lock released; the redelivered message processes the payload |
-| Holder fails with an error the listener commits | The payload is not processed, exactly as with a single delivery |
+| Second pod receives the same payload while the first processes it | Lock not acquired; offset rewound, retried until the first finishes; the retry skips the completed files |
+| Holder pod is killed | Connection closes, lock released; the waiting or redelivered message processes the payload |
+| Holder fails with an error the listener commits | The waiting duplicate acquires the lock and processes the files without `completed_datetime` (errors that set it, `NotImplementedError` in [`process.py`](../../koku/masu/processor/_tasks/process.py#L80-L84), stay final as with a single delivery) |
+| Partition reassigned while the holder still runs | The new owner retries until the lock is free; the offset is not committed before the work is done |
 | Listener closes its DB connection after a DB error (`close_and_set_db_connection`) | Lock released; behaviour falls back to today's for that message |
 | Same payload arrives after the first finished | Lock acquired; `record_report_status()` skips the completed files (unchanged) |
 
@@ -296,7 +308,7 @@ schema in `extract_payload()`.
 | Case | Behaviour |
 |------|-----------|
 | Size-split parts of one manifest, same day | Different file names, different part ids, all kept. |
-| Same payload processed concurrently by two pods | Phase 1 (legacy listener): the second pod skips the payload. Phase 2: SaaS same keys, overwrite; on-prem the second writer waits on the part lock, then replaces the first writer's rows. |
+| Same payload processed concurrently by two pods | Phase 1 (legacy listener): the second pod waits (Kafka retry) and then skips the completed files. Phase 2: SaaS same keys, overwrite; on-prem the second writer waits on the part lock, then replaces the first writer's rows. |
 | Retry after a partial write | SaaS: same keys overwritten, leftover chunks pruned. On-prem: the retry deletes the partial part and rewrites it. |
 | A later manifest for the same day | Unchanged: cross-manifest replacement and hour-based checks still apply. |
 | Old operators without daily reports (`operator_version` set, `operator_daily_reports` false) | Not split, original file name used as-is; `should_s3_parquet_be_cleared` is false. Out of scope; no change. |
@@ -310,9 +322,14 @@ schema in `extract_payload()`.
 A one-off job (separate PR), run per schema and source over the retention window:
 
 1. Find Parquet objects (raw, daily, OCP-on-cloud) and archived daily CSVs with the same
-   `{type}.{day}.{manifest}` and more than one counter suffix.
-2. Keep one counter's set of objects, delete the others. The copies are the same file processed
-   again; if their sizes differ, report instead of deleting.
+   `{type}.{day}.{manifest}` and more than one counter suffix. These are candidates only: size-split
+   parts of one report also share `{type}.{day}.{manifest}` with different counters and must be
+   kept. The counter name does not record which original report file a set came from, and equal
+   sizes do not prove two sets are the same part.
+2. Group the candidate sets by content: a fingerprint of the sorted rows (for example a hash over
+   the rows of the counter set). Two sets with the same fingerprint are the same report part
+   processed twice; keep one and delete the others. Sets whose content differs are different parts
+   (or an unexplained difference) and are kept; report them instead of deleting.
 3. Re-run the summary and the cost model update for the affected days.
 
 On-prem: equivalent detection on rows with the same `manifestid`, day and identical content is
@@ -328,8 +345,8 @@ harder without `report_part`; scope to be decided (IQ-4).
 | IQ-2 | Part id length | Proposed | 16 hex characters of sha256 (D2) |
 | IQ-3 | On-prem writer commits and rolls back the caller's transaction | Separate task | Write through Django's cursor (`COPY` or `execute_values`); not required by this design |
 | IQ-4 | On-prem remediation for rows written before `report_part` | Open | Detect duplicated (source, day, manifest) by row counts against the manifest's file count; decide after SaaS remediation |
-| IQ-5 | Should a second, concurrent pass be skipped? | Resolved | Yes, Phase 1: session advisory lock per payload on the legacy listener |
-| IQ-7 | Phase 1 metric name and alerting | Open | Counter of payloads skipped because another worker holds them, per schema |
+| IQ-5 | Should a second, concurrent pass be prevented? | Resolved | Yes, Phase 1: session advisory lock per payload on the legacy listener; the second delivery is retried, not committed |
+| IQ-7 | Phase 1 metric name and alerting | Resolved | `ocp_payload_lock_contended_total`: deliveries sent back for retry because another worker holds the payload |
 | IQ-6 | Why is the same payload uploaded twice? | Open | Investigate operator upload timeout and retry (COST-8749) |
 
 ---
@@ -349,8 +366,8 @@ test database and an in-memory S3:
 
 To add with Phase 1:
 
-- a second `process_messages()` for the same payload while the first holds the lock skips it
-  (lock taken through a second database connection);
+- a second delivery of the same payload while the first holds the lock raises a retryable error
+  and records nothing (lock taken through a second database connection);
 - the lock is released after processing and after an exception;
 - size-split payloads of one manifest get different keys;
 - flag off keeps today's behaviour.
@@ -373,7 +390,7 @@ To add with Phase 2:
 |------|---------|
 | 1 | PR #6538: reproducer (failing tests) |
 | 2 | Phase 1 PR: payload processing lock on the legacy listener, flag, tests |
-| 3 | Enable the Phase 1 flag in stage, then production; watch the skip metric and the duplicate counter (split count against file count) |
+| 3 | Enable the Phase 1 flag in stage, then production; watch the contention metric and the duplicate counter (split count against file count) |
 | 4 | Migration PR: nullable `report_part` on the self-hosted OCP line item tables |
 | 5 | Phase 2 PR: part id, SaaS prune, on-prem per-part delete under the session lock, flag, tests |
 | 6 | Remediation PR: detection and cleanup job, summary and cost model re-run |
@@ -383,13 +400,16 @@ To add with Phase 2:
 
 ## Risks
 
-- Phase 1 skips a payload whose holder later fails with an error the listener commits; the payload
-  is then not processed, as with a single delivery.
+- A contended delivery keeps its partition busy (rewind and retry every `RETRY_SECONDS`, downloading
+  the payload each time) until the holder finishes. A holder that hangs while holding its session
+  blocks that partition too.
+- When the holder fails after a partial write, the waiting duplicate processes the files that were
+  not completed; data the holder wrote before failing is still duplicated until Phase 2.
 - A large part holds the on-prem part lock for the duration of its write; only a concurrent writer
   of the same part waits. A crash leaves the part partial until the retry.
 - The one-time mix of counter and part names for manifests in flight at the flag switch (edge cases).
-- Remediation deletes customer data objects; it must report before deleting and skip any copy whose
-  size differs.
+- Remediation deletes customer data objects; it must report before deleting and delete only copies
+  proven to be the same report part by content.
 
 ## Changelog
 
@@ -397,4 +417,5 @@ To add with Phase 2:
 |------|--------|
 | 2026-12-18 | Initial design (COST-8751) |
 | 2026-12-18 | Added Phase 1 (session advisory lock per payload on the legacy listener); on-prem Phase 2 uses a session lock with the existing writer; D9 |
-| 2026-12-18 | Phase 1 implemented (PR #6538): 64-bit lock key from sha256 (a collision would skip a payload); scope limited to the Kafka listener (SaaS); on-prem staged path noted as not covered |
+| 2026-12-18 | Phase 1 implemented (PR #6538): 64-bit lock key from sha256; scope limited to the Kafka listener (SaaS); on-prem staged path noted as not covered |
+| 2026-12-19 | Review: contended deliveries are retried (offset rewound) instead of skipped and committed; provider in the lock key; remediation deletes only content-identical copies |
