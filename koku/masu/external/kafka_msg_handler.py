@@ -55,6 +55,8 @@ from masu.external.downloader.ocp.payload_landing import stage_ingress_s3_inbox
 from masu.processor import INGRESS_DEAD_LETTER_QUEUE_FLAG
 from masu.processor import INGRESS_STAGING_LISTENER_FLAG
 from masu.processor import is_feature_flag_enabled_by_schema
+from masu.processor.ocp.staged_payloads.payload_lock import payload_lock_scope
+from masu.processor.ocp.staged_payloads.payload_lock import PayloadInProgressError
 from masu.processor.ocp.staged_payloads.processing import extract_payload
 from masu.processor.ocp.staged_payloads.processing import ExtractedReportsOutcome
 from masu.processor.ocp.staged_payloads.processing import process_extracted_reports
@@ -361,6 +363,9 @@ def legacy_message_processing(request_id, value, context):
             msg = f"Unable to extract payload, db closed. {type(error).__name__}: {error}"
             LOG.warning(log_json(request_id, msg=msg, context=context))
             raise KafkaMsgHandlerError(msg) from error
+        except PayloadInProgressError as error:
+            # Not committed: the listener rewinds and retries until the other worker is done (COST-8751).
+            raise KafkaMsgHandlerError(str(error)) from error
         except Exception as error:  # noqa
             traceback.print_exc()
             msg = f"Unable to extract payload. Error: {type(error).__name__}: {error}"
@@ -432,14 +437,15 @@ def process_messages(msg):
     4. Send payload validation status to ingress service.
     """
     process_complete = False
-    status, report_metas, manifest_uuid = handle_message(msg)
-
     value = json.loads(msg.value().decode("utf-8"))
     request_id = value.get("request_id", "no_request_id")
-    tracing_id = manifest_uuid or request_id
-    if report_metas:
-        outcome = process_extracted_reports(request_id, report_metas, tracing_id)
-        process_complete = outcome == ExtractedReportsOutcome.COMPLETE
+    # The payload lock taken in extract_payload is held until line item processing ends (COST-8751).
+    with payload_lock_scope():
+        status, report_metas, manifest_uuid = handle_message(msg)
+        tracing_id = manifest_uuid or request_id
+        if report_metas:
+            outcome = process_extracted_reports(request_id, report_metas, tracing_id)
+            process_complete = outcome == ExtractedReportsOutcome.COMPLETE
 
     if status and not settings.DEBUG:
         if report_metas:
