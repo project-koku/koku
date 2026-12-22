@@ -482,6 +482,17 @@ class IngressStagingPayload(models.Model):
             models.Index(fields=["state", "not_before"], name="ingress_staging_claim_idx"),
             models.Index(fields=["state", "claimed_at"], name="ingress_staging_lease_idx"),
             models.Index(fields=["state", "stored_at"], name="ingress_staging_stored_at_idx"),
+            models.Index(fields=["org_id", "cluster_id", "assembly_id"], name="ingress_staging_assembly_idx"),
+        ]
+        constraints = [
+            # One in-flight copy per report. Processed rows are excluded so a
+            # retry after the worker failed can always stage a new copy; they
+            # are matched by lookup instead until retention removes them.
+            models.UniqueConstraint(
+                fields=["org_id", "cluster_id", "assembly_id"],
+                condition=models.Q(state__in=(IngressStagingState.PENDING, IngressStagingState.PROCESSING)),
+                name="ingress_staging_assembly_uniq",
+            ),
         ]
 
     request_id = models.CharField(max_length=255, unique=True)

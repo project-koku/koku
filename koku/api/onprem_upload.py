@@ -19,8 +19,11 @@ from botocore.exceptions import ClientError
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
 from django.core.files.uploadhandler import TemporaryFileUploadHandler
+from django.db import DatabaseError
+from django.db import IntegrityError
 from django.http import JsonResponse
 from django.http.multipartparser import MultiPartParserError
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from api.common import log_json
@@ -29,11 +32,14 @@ from masu.config import Config
 from masu.external.downloader.ocp.download import MAX_MANIFEST_BYTES
 from masu.external.downloader.ocp.payload_landing.listener import enqueue_register_ingress
 from masu.external.downloader.ocp.payload_landing.listener import store_ingress_payload
+from masu.external.downloader.ocp.payload_landing.register import find_assembly_staging_row
 from masu.util.aws.common import UploadError
 from masu.util.ocp.common import get_source_and_provider_from_cluster_id
 from masu.util.ocp.common import Manifest
 from masu.util.ocp.common import MANIFEST_JSON
 from masu.util.ocp.common import validate_safe_path_component
+from reporting_common.models import IngressStagingPayload
+from reporting_common.models import IngressStagingState
 
 LOG = logging.getLogger(__name__)
 REPORT_MEDIA_TYPE = "application/vnd.redhat.hccm.tar+tgz"
@@ -265,27 +271,114 @@ def _read_report_manifest(report):
     return manifest
 
 
-def _stage_report(request_id, encoded, org_id, account, report, manifest):
+def _scoped_org_id(org_id):
     suffix = settings.SCHEMA_SUFFIX
-    scoped_org = org_id if org_id.endswith(suffix) else org_id + suffix
-    source = get_source_and_provider_from_cluster_id(manifest.cluster_id, org_id=scoped_org)
+    return org_id if org_id.endswith(suffix) else org_id + suffix
+
+
+def _check_ready_source(cluster_id, scoped_org):
+    source = get_source_and_provider_from_cluster_id(cluster_id, org_id=scoped_org)
     if not source or not source.koku_uuid or source.pending_delete:
         raise UploadRequestError(HTTPStatus.CONFLICT, "No ready source for this reporting cluster.")
 
-    context = {"org_id": scoped_org, "account": account, "cluster_id": manifest.cluster_id}
-    value = {**context, "b64_identity": encoded, "service": "hccm", "onprem_direct_upload": True}
+
+def _payload_value(encoded, context):
+    return {**context, "b64_identity": encoded, "service": "hccm", "onprem_direct_upload": True}
+
+
+def _insert_staging_lock(request_id, scoped_org, account, manifest, value):
+    """Create the in-flight staging row for this assembly before staging.
+
+    Returns None when the row was created, or an existing non-failed row for
+    the same assembly when another copy is in flight or already processed.
+    The lookup answers processed duplicates; the uniqueness constraint makes
+    the in-flight decision atomic across concurrent requests. A conflicting
+    row that disappears between the insert and the follow-up lookup (released
+    after a staging failure, or moved to failed) frees the key, so the insert
+    is retried once before answering.
+    """
+    existing = find_assembly_staging_row(scoped_org, manifest.cluster_id, manifest.uuid)
+    if existing is not None:
+        return existing
+    now = timezone.now()
+    for _ in range(2):
+        try:
+            IngressStagingPayload.objects.create(
+                request_id=request_id,
+                payload=value,
+                org_id=scoped_org,
+                cluster_id=manifest.cluster_id,
+                assembly_id=str(manifest.uuid),
+                account=account,
+                state=IngressStagingState.PENDING,
+                stored_at=now,
+                not_before=now,
+            )
+            return None
+        except IntegrityError:
+            existing = find_assembly_staging_row(scoped_org, manifest.cluster_id, manifest.uuid)
+            if existing is not None:
+                return existing
+        except DatabaseError as error:
+            raise UploadRequestError(HTTPStatus.SERVICE_UNAVAILABLE, "Unable to stage report.") from error
+    # The key is still taken but no row is visible; the request did not stage.
+    raise UploadRequestError(HTTPStatus.SERVICE_UNAVAILABLE, "Unable to stage report.")
+
+
+def _delete_staging_lock(request_id):
+    """Remove the lock row when staging failed before the pending marker was written."""
+    IngressStagingPayload.objects.filter(
+        request_id=request_id, state=IngressStagingState.PENDING, s3_key__isnull=True
+    ).delete()
+
+
+def _record_lock_s3_key(request_id, tar_key):
+    """Record the staged tar on the lock so stale-lock cleanup will not delete it."""
+    IngressStagingPayload.objects.filter(request_id=request_id).update(s3_key=tar_key)
+
+
+def _stage_report(request_id, report, manifest, value, context):
     try:
-        store_ingress_payload(request_id, value, report, manifest, context)
+        tar_key = store_ingress_payload(request_id, value, report, manifest, context)
     except (BotoCoreError, ClientError, OSError, UploadError) as error:
         raise UploadRequestError(HTTPStatus.SERVICE_UNAVAILABLE, "Unable to stage report.") from error
+    try:
+        _record_lock_s3_key(request_id, tar_key)
+    except DatabaseError as error:
+        # The marker is durable. A 503 would delete this lock and let a retry
+        # stage a second copy that registration would treat as the winner.
+        LOG.warning(
+            log_json(
+                request_id,
+                msg="ingress staging lock s3_key update failed; reconciler will retry",
+                context=context,
+                error=type(error).__name__,
+            )
+        )
     enqueue_register_ingress(request_id, context)
+
+
+def _accept_or_conflict(request_id, scoped_org, account, manifest, value):
+    """Return the processed duplicate row, or None after taking the lock.
+
+    Raises the conflict response when another copy of this assembly is in
+    flight.
+    """
+    existing = _insert_staging_lock(request_id, scoped_org, account, manifest, value)
+    if existing is None:
+        return None
+    if existing.state == IngressStagingState.PROCESSED:
+        # This assembly already landed and was processed. Accept the retry
+        # without staging a second copy.
+        return existing
+    raise UploadRequestError(HTTPStatus.CONFLICT, "A report with this assembly ID is already being processed.")
 
 
 @require_POST
 def onprem_upload(request):
     """Stage a report or acknowledge a probe from the authenticated gateway."""
     request_id = uuid4().hex
-    org_id = cluster_id = detail = error_type = None
+    org_id = cluster_id = detail = error_type = duplicate = None
     try:
         encoded, org_id, account = _gateway_identity(request)
         try:
@@ -296,7 +389,20 @@ def onprem_upload(request):
         if report is not None:
             manifest = _read_report_manifest(report)
             cluster_id = manifest.cluster_id
-            _stage_report(request_id, encoded, org_id, account, report, manifest)
+            scoped_org = _scoped_org_id(org_id)
+            _check_ready_source(cluster_id, scoped_org)
+            context = {"org_id": scoped_org, "account": account, "cluster_id": cluster_id}
+            value = _payload_value(encoded, context)
+            existing = _accept_or_conflict(request_id, scoped_org, account, manifest, value)
+            if existing is not None:
+                duplicate = IngressStagingState.PROCESSED
+                request_id = existing.request_id
+            else:
+                try:
+                    _stage_report(request_id, report, manifest, value, context)
+                except UploadRequestError:
+                    _delete_staging_lock(request_id)
+                    raise
             status = HTTPStatus.ACCEPTED
     except UploadRequestError as error:
         detail = error.detail
@@ -319,6 +425,7 @@ def onprem_upload(request):
             status=response.status_code,
             detail=detail,
             error=error_type,
+            duplicate=duplicate,
         )
     )
     return response

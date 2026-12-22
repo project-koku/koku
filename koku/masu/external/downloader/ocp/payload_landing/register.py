@@ -78,9 +78,24 @@ def _reset_listener_db_connection():
     close_and_set_db_connection()
 
 
-def _save_staging_row(request_id, value, s3_key, cluster_id, assembly_id, now):
-    """Insert or fill in the staging row. Do not reset a row that already has an S3 key."""
-    defaults = {
+def find_assembly_staging_row(org_id, cluster_id, assembly_id):
+    """Return the newest non-failed staging row for this report, or None.
+
+    Processed rows stay matchable until retention removes them, so a retry of
+    an already-processed report can be acknowledged instead of re-staged.
+    """
+    if not assembly_id:
+        return None
+    return (
+        IngressStagingPayload.objects.filter(org_id=org_id, cluster_id=cluster_id, assembly_id=str(assembly_id))
+        .exclude(state=IngressStagingState.FAILED)
+        .order_by("-id")
+        .first()
+    )
+
+
+def _staging_row_defaults(value, s3_key, cluster_id, assembly_id, now):
+    return {
         "payload": value,
         "s3_key": s3_key,
         "org_id": value.get("org_id"),
@@ -92,17 +107,28 @@ def _save_staging_row(request_id, value, s3_key, cluster_id, assembly_id, now):
         "not_before": now,
         "last_error": None,
     }
+
+
+def _resolve_insert_integrity_error(request_id, defaults, cluster_id, assembly_id):
+    """Return (row, duplicate) for an insert that hit a uniqueness constraint.
+
+    A row for this request ID means another registration of the same request
+    won the race and must not be reset. Otherwise the assembly uniqueness
+    constraint rejected this copy: return the conflicting row when it still
+    exists, else raise KafkaMsgHandlerError so the marker stays and the beat
+    retries without aborting stale-lock cleanup.
+    """
     try:
-        try:
-            row, created = IngressStagingPayload.objects.get_or_create(request_id=request_id, defaults=defaults)
-        except IntegrityError:
-            row = IngressStagingPayload.objects.get(request_id=request_id)
-            created = False
-    except _DB_ERRORS as error:
-        _reset_listener_db_connection()
-        raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
-    if created or row.s3_key:
-        return row
+        return IngressStagingPayload.objects.get(request_id=request_id), False
+    except IngressStagingPayload.DoesNotExist as error:
+        existing = find_assembly_staging_row(defaults["org_id"], cluster_id, assembly_id)
+        if existing is None:
+            raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
+        return existing, True
+
+
+def _fill_staging_row(row, defaults):
+    """Fill in a placeholder row that has no S3 key yet."""
     for field, field_value in defaults.items():
         setattr(row, field, field_value)
     try:
@@ -111,6 +137,33 @@ def _save_staging_row(request_id, value, s3_key, cluster_id, assembly_id, now):
         _reset_listener_db_connection()
         raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
     return row
+
+
+def _save_staging_row(request_id, value, s3_key, cluster_id, assembly_id, now):
+    """Insert or fill in the staging row. Do not reset a row that already has an S3 key.
+
+    Returns ``(row, duplicate)``. ``duplicate`` means a different request ID
+    already staged this assembly; that row is returned unchanged and the
+    caller must not overwrite it.
+    """
+    defaults = _staging_row_defaults(value, s3_key, cluster_id, assembly_id, now)
+    duplicate = False
+    try:
+        existing = find_assembly_staging_row(defaults["org_id"], cluster_id, assembly_id)
+        if existing is not None and existing.request_id != request_id:
+            # A different request ID already staged this assembly.
+            return existing, True
+        try:
+            row, created = IngressStagingPayload.objects.get_or_create(request_id=request_id, defaults=defaults)
+        except IntegrityError:
+            row, duplicate = _resolve_insert_integrity_error(request_id, defaults, cluster_id, assembly_id)
+            created = False
+    except _DB_ERRORS as error:
+        _reset_listener_db_connection()
+        raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
+    if duplicate or created or row.s3_key:
+        return row, duplicate
+    return _fill_staging_row(row, defaults), False
 
 
 def _payload_for_marker(document):
@@ -123,13 +176,24 @@ def _payload_for_marker(document):
     return value
 
 
+def _delete_duplicate_objects(request_id, s3_key):
+    """Drop the tar and receipt of a copy another request ID already covers."""
+    keys = [key for key in (s3_key, _receipt_key(request_id)) if key]
+    if keys:
+        deleted = delete_s3_objects(request_id, keys, {})
+        if not deleted:
+            LOG.warning(log_json(request_id, msg="ingress staging duplicate objects left in place", count=len(keys)))
+
+
 def _register_staging_document(document, pending_key):
     """Upsert the staging row, enqueue extract, then delete the pending marker.
 
     Returns False when Postgres rejects the upsert or Celery enqueue fails. The
     marker stays so the next beat can retry. A row that already has an
     ``s3_key`` is not reset. Extract is not enqueued when the row is already
-    processed.
+    processed. When a different request ID already staged the same assembly,
+    that row wins, this copy's objects are deleted, and extract is enqueued
+    for the winning row only.
     """
     request_id = document.get("request_id")
     s3_key = document.get("s3_key")
@@ -139,7 +203,7 @@ def _register_staging_document(document, pending_key):
     value = _payload_for_marker(document)
     now = DateHelper().now_utc
     try:
-        row = _save_staging_row(
+        row, duplicate = _save_staging_row(
             request_id,
             value,
             s3_key,
@@ -159,7 +223,18 @@ def _register_staging_document(document, pending_key):
         )
         return False
     context = {"org_id": document.get("org_id"), "account": document.get("account")}
-    if row.state != IngressStagingState.PROCESSED and not _enqueue_staged_ingress(request_id, context):
+    if duplicate:
+        LOG.info(
+            log_json(
+                request_id,
+                msg="ingress staging duplicate dropped",
+                existing_request_id=row.request_id,
+                state=row.state,
+                s3_key=s3_key,
+            )
+        )
+        _delete_duplicate_objects(request_id, s3_key)
+    if row.state != IngressStagingState.PROCESSED and not _enqueue_staged_ingress(row.request_id, context):
         return False
     if pending_key:
         deleted = delete_s3_objects(request_id, [pending_key], {})
