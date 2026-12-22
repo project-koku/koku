@@ -185,36 +185,57 @@ class AdminSourcesSerializer(SourcesSerializer):
             source_ref = data.pop("source_ref")
             source_type = data.get("source_type") or (self.instance.source_type if self.instance else None)
             if source_type == Provider.PROVIDER_OCP:
-                if "authentication" not in data:
-                    data["authentication"] = {}
-                if "credentials" not in data["authentication"]:
-                    data["authentication"]["credentials"] = {}
-                data["authentication"]["credentials"]["cluster_id"] = source_ref
+                authentication = data.setdefault("authentication", {})
+                if not isinstance(authentication, dict):
+                    raise serializers.ValidationError(error_obj("authentication", "authentication must be an object."))
+                credentials = authentication.setdefault("credentials", {})
+                if not isinstance(credentials, dict):
+                    raise serializers.ValidationError(
+                        error_obj("authentication", "authentication.credentials must be an object.")
+                    )
+                credentials["cluster_id"] = source_ref
 
         self._validate_onprem_ocp_cluster(data)
         return data
 
+    @staticmethod
+    def _ocp_cluster_id(authentication):
+        """Return authentication.credentials.cluster_id, or None when either level is not an object."""
+        credentials = authentication.get("credentials") if isinstance(authentication, dict) else None
+        return credentials.get("cluster_id") if isinstance(credentials, dict) else None
+
     def _validate_onprem_ocp_cluster(self, data):
-        """Reject on-prem OCP creates that the provider task would reject later.
+        """Reject on-prem OCP sources that the provider task would reject later.
 
         On-prem creates the provider in a Celery task after answering 201, so a
         missing or duplicate cluster_id surfaced only as a failed task and an
-        orphaned Source. Check both here, scoped to the requesting org.
+        orphaned Source. Check both here, scoped to the requesting org. An
+        update is checked only when it changes the cluster_id, and never
+        conflicts with the Source being updated.
         """
-        if not settings.ONPREM or self.instance or data.get("source_type") != Provider.PROVIDER_OCP:
+        source_type = data.get("source_type") or (self.instance.source_type if self.instance else None)
+        if not settings.ONPREM or source_type != Provider.PROVIDER_OCP:
             return
-        cluster_id = data.get("authentication", {}).get("credentials", {}).get("cluster_id")
-        if not cluster_id:
-            raise serializers.ValidationError(
-                error_obj("source_ref", "source_ref (the OpenShift cluster ID) is required for OCP sources.")
-            )
-        duplicate = Sources.objects.filter(
-            org_id=data["org_id"],
+        cluster_id = self._ocp_cluster_id(data.get("authentication"))
+        if self.instance:
+            if not cluster_id or cluster_id == self._ocp_cluster_id(self.instance.authentication):
+                return
+            org_id = self.instance.org_id
+        else:
+            if not cluster_id:
+                raise serializers.ValidationError(
+                    error_obj("source_ref", "source_ref (the OpenShift cluster ID) is required for OCP sources.")
+                )
+            org_id = data["org_id"]
+        duplicates = Sources.objects.filter(
+            org_id=org_id,
             source_type=Provider.PROVIDER_OCP,
             authentication__credentials__cluster_id=cluster_id,
             pending_delete=False,
-        ).exists()
-        if duplicate:
+        )
+        if self.instance:
+            duplicates = duplicates.exclude(source_id=self.instance.source_id)
+        if duplicates.exists():
             raise serializers.ValidationError(
                 error_obj(
                     ProviderErrors.DUPLICATE_AUTH,

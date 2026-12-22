@@ -226,6 +226,16 @@
                             }
                         }
                     },
+                    "400": {
+                        "description": "Invalid request, for example a malformed authentication object or, on-prem, a cluster ID (source_ref) that another OCP source in the organization already uses (source.duplicate).",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "content": {
