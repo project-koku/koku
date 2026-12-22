@@ -94,6 +94,8 @@ codes remain in the list so they can be disabled.
   "enabled": true,
   "has_dynamic_rate": true,
   "active_rate_type": "static",
+  "is_disableable": false,
+  "is_enableable": true,
   "static_rates": [
     {
       "uuid": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
@@ -128,6 +130,8 @@ that would always equal `target_currency`.
 | `enabled` | Currency is enabled for the tenant |
 | `has_dynamic_rate` | A dynamic (market) rate exists for this currency code |
 | `active_rate_type` | Rate in force **this UTC month**: `static`, `dynamic`, or `none` |
+| `is_disableable` | Currency can be disabled. Always `true` when disabled. When enabled, `false` if it is the sole enabled currency or is referenced by a cost model, price list, cloud billing data, or the system/account default |
+| `is_enableable` | `POST /settings/currency/enabled/{code}/` would succeed. `false` for withdrawn or denylisted codes even if they remain enabled in the catalog. `true` for active codes that are already enabled, when dynamic FX is available, or when [`currency_conversion_ready()`](../../../koku/api/currency/utils.py) finds bidirectional coverage to every required target across the retained window through next month. Coverage may come from stored monthly rates of any type (including leftover dynamic months) or from static windows — the same mixed-source rule POST uses. Do **not** infer this from `static_rates` being non-empty |
 | `static_rates` | Static rates where this currency is the **base**. Expired rates remain in the list. |
 
 `active_rate_type` is computed (not stored):
