@@ -44,7 +44,9 @@ from masu.external.kafka_msg_handler import KafkaMsgHandlerError
 from masu.processor import CROSS_ORG_CLUSTER_LOOKUP_FLAG
 from masu.processor import INGRESS_DEAD_LETTER_QUEUE_FLAG
 from masu.processor import INGRESS_STAGING_LISTENER_FLAG
+from masu.processor import OCP_PAYLOAD_PROCESSING_LOCK_FLAG
 from masu.processor.ocp.staged_payloads import processing
+from masu.processor.ocp.staged_payloads.payload_lock import PayloadInProgressError
 from masu.processor.ocp.staged_payloads.processing import EmptyPayloadFileError
 from masu.processor.parquet.parquet_report_processor import ParquetReportProcessorError
 from masu.processor.report_processor import ReportProcessorError
@@ -1454,6 +1456,123 @@ class KafkaMsgHandlerTest(MasuTestCase):
                         expected_path = f"{Config.INSIGHTS_LOCAL_REPORT_DIR}/{self.cluster_id}/{self.date_range}/"
                         self.assertTrue(os.path.isdir(expected_path))
                         shutil.rmtree(fake_dir, ignore_errors=True)
+
+    def _extract_with_payload_lock(self, acquired):
+        """Run extract_payload with the payload lock flag on and the lock result forced."""
+        tarball_path = write_tarball_to_tmpdir(self.tarball_file, self)
+        fake_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, fake_dir, True)
+        with (
+            patch.object(Config, "INSIGHTS_LOCAL_REPORT_DIR", fake_dir),
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.utils.get_source_and_provider_from_cluster_id",
+                return_value=self.ocp_source,
+            ),
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.create_cost_and_usage_report_manifest",
+                return_value=1,
+            ),
+            patch("masu.processor.ocp.staged_payloads.processing.record_report_status", return_value=True),
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.is_feature_flag_enabled_by_schema",
+                side_effect=lambda schema, flag, **kwargs: flag == OCP_PAYLOAD_PROCESSING_LOCK_FLAG,
+            ),
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.try_lock_payload", return_value=acquired
+            ) as mock_try_lock,
+            patch("masu.processor.ocp.staged_payloads.processing.record_all_manifest_files") as mock_record_files,
+            patch("masu.processor.ocp.staged_payloads.processing.OCP_PAYLOAD_LOCK_CONTENDED_COUNTER") as mock_counter,
+        ):
+            result = processing.extract_payload(
+                tarball_path, "test_request_id", "fake_identity", {"account": "1234", "org_id": "5678"}
+            )
+        return result, mock_try_lock, mock_record_files, mock_counter
+
+    def test_extract_payload_defers_payload_held_by_another_worker(self):
+        """With the payload lock flag on, a payload another worker is processing is deferred (COST-8751)."""
+        with self.assertRaises(PayloadInProgressError):
+            self._extract_with_payload_lock(acquired=False)
+
+    def test_extract_payload_contention_is_counted_and_records_nothing(self):
+        """A deferred delivery does no work: no manifest files recorded, contention counted."""
+        tarball_path = write_tarball_to_tmpdir(self.tarball_file, self)
+        with (
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.try_lock_payload", return_value=False
+            ) as mock_try_lock,
+            patch("masu.processor.ocp.staged_payloads.processing.record_all_manifest_files") as mock_record_files,
+            patch("masu.processor.ocp.staged_payloads.processing.OCP_PAYLOAD_LOCK_CONTENDED_COUNTER") as mock_counter,
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.is_feature_flag_enabled_by_schema",
+                side_effect=lambda schema, flag, **kwargs: flag == OCP_PAYLOAD_PROCESSING_LOCK_FLAG,
+            ),
+            patch(
+                "masu.processor.ocp.staged_payloads.processing.utils.get_source_and_provider_from_cluster_id",
+                return_value=self.ocp_source,
+            ),
+            patch.object(Config, "INSIGHTS_LOCAL_REPORT_DIR", tempfile.mkdtemp()),
+        ):
+            with self.assertRaises(PayloadInProgressError):
+                processing.extract_payload(
+                    tarball_path, "test_request_id", "fake_identity", {"account": "1234", "org_id": "5678"}
+                )
+        self.assertEqual(mock_try_lock.call_args.args[0], self.ocp_source.koku_uuid)
+        mock_record_files.assert_not_called()
+        mock_counter.inc.assert_called_once()
+
+    def test_legacy_processing_retries_payload_held_by_another_worker(self):
+        """The listener path raises a retryable error, so the offset is rewound, not committed."""
+        value = {"request_id": "1", "url": "http://unreal", "b64_identity": ""}
+        payload_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, payload_dir, True)
+        with (
+            patch("masu.external.kafka_msg_handler.download_payload", return_value=payload_dir / "payload.tar.gz"),
+            patch(
+                "masu.external.kafka_msg_handler.extract_payload",
+                side_effect=PayloadInProgressError("held"),
+            ),
+        ):
+            with self.assertRaises(KafkaMsgHandlerError):
+                msg_handler.legacy_message_processing("1", value, {"org_id": "1234567"})
+
+    def test_extract_payload_takes_payload_lock_for_the_files_in_the_payload(self):
+        """The lock covers the report files present in this payload and processing continues."""
+        _, mock_try_lock, mock_record_files, mock_counter = self._extract_with_payload_lock(acquired=True)
+        mock_try_lock.assert_called_once()
+        locked_provider, locked_uuid, locked_files = mock_try_lock.call_args.args[:3]
+        self.assertEqual(locked_provider, self.ocp_source.koku_uuid)
+        self.assertTrue(locked_files)
+        self.assertTrue(all(name.endswith(".csv") for name in locked_files))
+        mock_record_files.assert_called_once()
+        mock_counter.inc.assert_not_called()
+
+    def test_process_messages_holds_payload_lock_scope_through_processing(self):
+        """Extraction and line item processing both run inside the payload lock scope."""
+        events = []
+
+        class RecordingScope:
+            def __enter__(self):
+                events.append("enter")
+
+            def __exit__(self, *exc):
+                events.append("exit")
+                return False
+
+        msg = MockMessage(value_dict={"request_id": "1", "url": "http://unreal", "b64_identity": ""})
+        with (
+            patch("masu.external.kafka_msg_handler.payload_lock_scope", return_value=RecordingScope()),
+            patch(
+                "masu.external.kafka_msg_handler.handle_message",
+                side_effect=lambda m: events.append("extract") or (msg_handler.SUCCESS_CONFIRM_STATUS, [{}], "uuid"),
+            ),
+            patch(
+                "masu.external.kafka_msg_handler.process_extracted_reports",
+                side_effect=lambda *args: events.append("process"),
+            ),
+            patch("masu.external.kafka_msg_handler.send_confirmation"),
+        ):
+            msg_handler.process_messages(msg)
+        self.assertEqual(events, ["enter", "extract", "process", "exit"])
 
     def test_extract_payload_local_report_dir(self):
         """Test that staged ingress can extract into a request-specific directory."""
