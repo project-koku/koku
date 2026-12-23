@@ -20,6 +20,8 @@ from api.provider.models import Provider
 from api.utils import DateHelper
 from masu.config import Config
 from masu.database.report_manifest_db_accessor import ReportManifestDBAccessor
+from masu.processor import is_feature_flag_enabled_by_schema
+from masu.processor import OCP_POST_WRITE_PARQUET_DEDUP_FLAG
 from masu.processor.aws.aws_report_parquet_processor import AWSReportParquetProcessor
 from masu.processor.azure.azure_report_parquet_processor import AzureReportParquetProcessor
 from masu.processor.gcp.gcp_report_parquet_processor import GCPReportParquetProcessor
@@ -426,7 +428,14 @@ class ParquetReportProcessor:
 
             # Post-write dedup targets duplicate Parquet files in S3 (summed by Trino). On-prem writes to
             # PostgreSQL instead and has no S3 Parquet files, so it stays SaaS-only.
-            if self.provider_type == Provider.PROVIDER_OCP and not isOnPrem:
+            # Temporary debugging gate: require explicit enablement, including development.
+            if (
+                self.provider_type == Provider.PROVIDER_OCP
+                and not isOnPrem
+                and is_feature_flag_enabled_by_schema(
+                    self.schema_name, OCP_POST_WRITE_PARQUET_DEDUP_FLAG, dev_fallback=False
+                )
+            ):
                 self._deduplicate_after_write(Path(csv_filename))
         return True
 
