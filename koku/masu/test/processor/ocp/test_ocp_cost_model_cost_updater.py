@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 """Test the OCPReportDBAccessor utility object."""
+import json
 import random
 from decimal import Decimal
 from unittest import skip
@@ -10,6 +11,7 @@ from unittest.mock import ANY
 from unittest.mock import patch
 
 from dateutil.relativedelta import relativedelta
+from django.db import connection
 from django.db.models import Sum
 from django_tenants.utils import schema_context
 
@@ -453,34 +455,34 @@ class OCPCostModelCostUpdaterTest(MasuTestCase):
         management_rate_amor = get_amortized_monthly_cost_model_rate(management_rate, start_date)
         default_rate_amor = get_amortized_monthly_cost_model_rate(default_rate, start_date)
 
-        cpu_case_str = f"""
+        cpu_case_str = """
             CASE
-            WHEN pod_labels->>'app'='cost'
+            WHEN pod_labels->>%(case_key)s = %(case_value_0)s
                 THEN sum(pod_effective_usage_cpu_core_hours)
                     / max(node_capacity_cpu_core_hours)
-                    * {cost_rate_amor}::decimal
-            WHEN pod_labels->>'app'='management'
+                    * %(case_rate_0)s::decimal
+            WHEN pod_labels->>%(case_key)s = %(case_value_1)s
                 THEN sum(pod_effective_usage_cpu_core_hours)
                     / max(node_capacity_cpu_core_hours)
-                    * {management_rate_amor}::decimal
+                    * %(case_rate_1)s::decimal
             ELSE sum(pod_effective_usage_cpu_core_hours)
                 / max(node_capacity_cpu_core_hours)
-                * {default_rate_amor}::decimal
+                * %(case_default)s::decimal
             END as cost_model_cpu_cost
         """
-        memory_case_str = f"""
+        memory_case_str = """
             CASE
-            WHEN pod_labels->>'app'='cost'
+            WHEN pod_labels->>%(case_key)s = %(case_value_0)s
                 THEN sum(pod_effective_usage_memory_gigabyte_hours)
                     / max(node_capacity_memory_gigabyte_hours)
-                    * {cost_rate_amor}::decimal
-            WHEN pod_labels->>'app'='management'
+                    * %(case_rate_0)s::decimal
+            WHEN pod_labels->>%(case_key)s = %(case_value_1)s
                 THEN sum(pod_effective_usage_memory_gigabyte_hours)
                     / max(node_capacity_memory_gigabyte_hours)
-                    * {management_rate_amor}::decimal
+                    * %(case_rate_1)s::decimal
             ELSE sum(pod_effective_usage_memory_gigabyte_hours)
                 / max(node_capacity_memory_gigabyte_hours)
-                * {default_rate_amor}::decimal
+                * %(case_default)s::decimal
             END as cost_model_memory_cost
         """
         expected_case_strs = (
@@ -489,11 +491,22 @@ class OCPCostModelCostUpdaterTest(MasuTestCase):
             "0::decimal as cost_model_volume_cost",
         )
 
-        case_dict = self.updater._build_node_tag_cost_case_statements(
-            tag_rate_dict, start_date, default_rate_dict=default_rate_dict
+        case_dict = self.updater._get_all_monthly_tag_based_case_statements(
+            "Node", tag_rate_dict, default_rate_dict, start_date
+        )[tag_key]
+        self.assertEqual(
+            case_dict["params"],
+            {
+                "case_key": tag_key,
+                "case_value_0": "cost",
+                "case_rate_0": cost_rate_amor,
+                "case_value_1": "management",
+                "case_rate_1": management_rate_amor,
+                "case_default": default_rate_amor,
+            },
         )
 
-        for actual, expected in zip(case_dict.get(tag_key), expected_case_strs):
+        for actual, expected in zip(case_dict["cost"], expected_case_strs, strict=True):
             self.assertEqual(actual.replace("\n", "").replace(" ", ""), expected.replace("\n", "").replace(" ", ""))
 
         expected_case_strs = (
@@ -502,12 +515,13 @@ class OCPCostModelCostUpdaterTest(MasuTestCase):
             "0::decimal as cost_model_volume_cost",
         )
 
+        cpu_params = case_dict["params"]
         self.updater._distribution = metric_constants.MEM
-        case_dict = self.updater._build_node_tag_cost_case_statements(
-            tag_rate_dict, start_date, default_rate_dict=default_rate_dict
-        )
-
-        for actual, expected in zip(case_dict.get(tag_key), expected_case_strs):
+        case_dict = self.updater._get_all_monthly_tag_based_case_statements(
+            "Node", tag_rate_dict, default_rate_dict, start_date
+        )[tag_key]
+        self.assertEqual(case_dict["params"], cpu_params)
+        for actual, expected in zip(case_dict["cost"], expected_case_strs, strict=True):
             self.assertEqual(actual.replace("\n", "").replace(" ", ""), expected.replace("\n", "").replace(" ", ""))
 
     def test_build_volume_tag_cost_case_statements(self):
@@ -528,23 +542,94 @@ class OCPCostModelCostUpdaterTest(MasuTestCase):
         expected_case_strs = (
             "0::decimal as cost_model_cpu_cost",
             "0::decimal as cost_model_memory_cost",
-            f"""
+            """
             CASE
-            WHEN volume_labels->>'app'='cost'
-                THEN {cost_rate_amor}::decimal / vc.pvc_count
-            WHEN volume_labels->>'app'='management'
-                THEN {management_rate_amor}::decimal / vc.pvc_count
-            ELSE {default_rate_amor}::decimal / vc.pvc_count
+            WHEN volume_labels->>%(case_key)s = %(case_value_0)s
+                THEN %(case_rate_0)s::decimal / vc.pvc_count
+            WHEN volume_labels->>%(case_key)s = %(case_value_1)s
+                THEN %(case_rate_1)s::decimal / vc.pvc_count
+            ELSE %(case_default)s::decimal / vc.pvc_count
             END as cost_model_volume_cost
             """,
         )
 
-        case_dict = self.updater._build_volume_tag_cost_case_statements(
-            tag_rate_dict, start_date, default_rate_dict=default_rate_dict
+        case_dict = self.updater._get_all_monthly_tag_based_case_statements(
+            "PVC", tag_rate_dict, default_rate_dict, start_date
+        )[tag_key]
+        self.assertEqual(
+            case_dict["params"],
+            {
+                "case_key": tag_key,
+                "case_value_0": "cost",
+                "case_rate_0": cost_rate_amor,
+                "case_value_1": "management",
+                "case_rate_1": management_rate_amor,
+                "case_default": default_rate_amor,
+            },
         )
 
-        for actual, expected in zip(case_dict.get(tag_key), expected_case_strs):
+        for actual, expected in zip(case_dict["cost"], expected_case_strs, strict=True):
             self.assertEqual(actual.replace("\n", "").replace(" ", ""), expected.replace("\n", "").replace(" ", ""))
+
+    def test_hourly_tag_case_bindings(self):
+        """Allocated and unallocated costs use the same value, default, and single-key label."""
+        key = "app.kubernetes.io/team"
+        rates = {key: {"Montréal": 7, "West Coast": 11}}
+        defaults = {key: {"default_value": 3}}
+        self.updater._distribution = metric_constants.CPU
+        case = self.updater._get_all_node_hour_tag_based_case_statements(rates, defaults, self.dh.today)[key]
+        # Exercise the same two stages as the node templates with two used and three unused core hours.
+        sql = f"""
+            WITH allocated AS (
+                SELECT {case["labels"]}, {case["cost"][0]},
+                    sum(pod_effective_usage_cpu_core_hours) AS pod_effective_usage_cpu_core_hours,
+                    max(node_capacity_cpu_core_hours) AS node_capacity_cpu_core_hours
+                FROM (SELECT jsonb_build_object(%(key)s::text, %(value)s::text, 'other', 'label') AS pod_labels,
+                             2 AS pod_effective_usage_cpu_core_hours, 5 AS node_capacity_cpu_core_hours) AS usage
+                GROUP BY pod_labels
+            )
+            SELECT pod_labels, cost_model_cpu_cost, {case["unallocated"][0]}
+            FROM allocated GROUP BY pod_labels, cost_model_cpu_cost
+        """
+        self.assertNotIn(key, sql)
+        with schema_context(self.schema), connection.cursor() as cursor:
+            for value, amount in (("Montréal", 7), ("West Coast", 11), ("Other team", 3)):
+                with self.subTest(value=value):
+                    self.assertNotIn(value, sql)
+                    cursor.execute(sql, case["params"] | {"key": key, "value": value})
+                    labels, allocated, unallocated = cursor.fetchone()
+                    self.assertEqual(json.loads(labels), {key: value})
+                    self.assertEqual(allocated, 2 * amount)
+                    self.assertEqual(unallocated, 3 * amount)
+
+    def test_monthly_tag_costs_match_legacy_and_rtu(self):
+        """The same node and PVC label matches must produce the same charges in both tables."""
+        start, end = self.dh.this_month_start, self.dh.this_month_end
+        self.updater._distribution = metric_constants.CPU
+        self.updater._tag_supplementary_rates = {"node_cost_per_month": {"app": {"banking": 31}}}
+        self.updater._tag_infra_rates = {"pvc_cost_per_month": {"storageclass": {"Pearl": 62}}}
+        self.updater._update_monthly_tag_based_cost(start, end, use_rtu=False)
+        self.updater._update_monthly_tag_based_cost(start, end, use_rtu=True)
+        with schema_context(self.schema):
+            for resource, rate_type, field, label, match in (
+                ("Node", "Supplementary", "cost_model_cpu_cost", "pod_labels", {"app": "banking"}),
+                ("PVC", "Infrastructure", "cost_model_volume_cost", "volume_labels", {"storageclass": "Pearl"}),
+            ):
+                with self.subTest(resource=resource):
+                    filters = {
+                        "usage_start__range": (start, end),
+                        "cluster_id": self.cluster_id,
+                        "monthly_cost_type": resource,
+                        "cost_model_rate_type": rate_type,
+                        label: match,
+                    }
+                    dimensions = ("usage_start", "node", "namespace")
+                    legacy = OCPUsageLineItemDailySummary.objects.filter(**filters)
+                    rtu = RatesToUsage.objects.filter(**filters)
+                    self.assertTrue(legacy.filter(**{f"{field}__gt": 0}).exists())
+                    self.assertCountEqual(
+                        legacy.values_list(*dimensions, field), rtu.values_list(*dimensions, "calculated_cost")
+                    )
 
     def test_update_monthly_tag_based_cost(self):
         """Test that monthly tag costs are amortized."""

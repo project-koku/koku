@@ -21,7 +21,7 @@ WITH filtered_data as (
         {%- if value_rates is defined and value_rates %}
         CASE
             {%- for value, rate in value_rates.items() %}
-            WHEN json_extract_scalar(nsp.namespace_labels, '$.{{ tag_key|sqlsafe }}') = {{value}}
+            WHEN element_at(CAST(json_parse(nsp.namespace_labels) AS MAP(VARCHAR, VARCHAR)), {{tag_key}}) = {{value}}
             THEN CAST({{rate}} AS DECIMAL(33, 15)) / {{amortized_denominator}}
             {%- endfor %}
             {%- if default_rate is defined %}
@@ -33,7 +33,7 @@ WITH filtered_data as (
         {%- endif %}
         CAST(map_filter(
             CAST(json_parse(nsp.namespace_labels) AS MAP(VARCHAR, VARCHAR)),
-            (k, v) -> json_extract_scalar(nsp.namespace_labels, '$.{{ tag_key|sqlsafe }}') IS NOT NULL
+            (k, v) -> element_at(CAST(json_parse(nsp.namespace_labels) AS MAP(VARCHAR, VARCHAR)), {{tag_key}}) IS NOT NULL
         ) AS JSON) AS filtered_namespace_labels,
         ouds.cluster_id,
         ouds.cluster_alias,
@@ -55,11 +55,11 @@ WITH filtered_data as (
         and DATE(nsp.interval_start) >= DATE({{start_date}})
         and DATE(nsp.interval_start) <= DATE({{end_date}})
         {%- if default_rate is defined %}
-            AND json_extract(nsp.namespace_labels, '$.{{ tag_key|sqlsafe }}') IS NOT NULL
+            AND element_at(CAST(json_parse(nsp.namespace_labels) AS MAP(VARCHAR, VARCHAR)), {{tag_key}}) IS NOT NULL
         {%- else %}
             AND (
                 {%- for value, rate in value_rates.items() %}
-                    {%- if not loop.first %} OR {%- endif %} json_extract_scalar(nsp.namespace_labels, '$.{{ tag_key|sqlsafe }}') = {{value}}
+                    {%- if not loop.first %} OR {%- endif %} element_at(CAST(json_parse(nsp.namespace_labels) AS MAP(VARCHAR, VARCHAR)), {{tag_key}}) = {{value}}
                 {%- if loop.last %} ) {%- endif %}
                 {%- endfor %}
         {%- endif %}

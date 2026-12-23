@@ -88,16 +88,23 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
         with schema_context(self._schema):
             self._handle_partitions(self._schema, ["rates_to_usage"], start_date, end_date)
 
-    def _build_node_tag_cost_case_statements(  # noqa: C901
-        self,
-        rate_dict,
-        start_date,
-        default_rate_dict={},
-        unallocated=False,
-        node_core="",
-        amortized=True,
-    ):
-        """Given a tag key, value, and rate return a CASE SQL statement for tag based monthly SQL."""
+    @staticmethod
+    def _tag_case_params(tag_key, value_rates, default_rates, start_date, *, amortized):
+        """Bind one tag's values and rates in the order used by all its CASE expressions."""
+
+        def rate_amount(rate):
+            return get_amortized_monthly_cost_model_rate(rate, start_date) if amortized else rate
+
+        params = {"case_key": tag_key}
+        for index, (value, rate) in enumerate(value_rates.items()):
+            params[f"case_value_{index}"] = value
+            params[f"case_rate_{index}"] = rate_amount(rate)
+        if default_rates:
+            params["case_default"] = rate_amount(default_rates.get(tag_key, {}).get("default_value", 0))
+        return params
+
+    def _build_node_tag_cost_case_statements(self, rate_dict, default_rate_dict, *, unallocated=False, node_core=""):
+        """Build the allocated or unallocated node expressions using PostgreSQL placeholders."""
         case_dict = {}
         cpu_distribution_term = """
             sum(pod_effective_usage_cpu_core_hours)
@@ -129,45 +136,17 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
         for tag_key, tag_value_rates in rate_dict.items():
             cpu_statement_list = ["CASE"]
             memory_statement_list = ["CASE"]
-            for tag_value, rate_value in tag_value_rates.items():
-                label_condition = f"pod_labels->>'{tag_key}'='{tag_value}'"
-                if unallocated is True:
-                    label_condition = f'pod_labels = \'{{"{tag_key}": "{tag_value}"}}\''
-                rate = rate_value
-                if amortized:
-                    rate = get_amortized_monthly_cost_model_rate(rate_value, start_date)
+            for index in range(len(tag_value_rates)):
+                label_condition = f"pod_labels->>%(case_key)s = %(case_value_{index})s"
                 cpu_statement_list.append(
-                    f"""
-                        WHEN {label_condition}
-                            THEN {cpu_distribution_term}
-                                * {rate}::decimal
-                    """
+                    f"WHEN {label_condition} THEN {cpu_distribution_term} * %(case_rate_{index})s::decimal"
                 )
                 memory_statement_list.append(
-                    f"""
-                        WHEN {label_condition}
-                            THEN {memory_distribution_term}
-                                * {rate}::decimal
-                    """
+                    f"WHEN {label_condition} THEN {memory_distribution_term} * %(case_rate_{index})s::decimal"
                 )
             if default_rate_dict:
-                rate_value = default_rate_dict.get(tag_key, {}).get("default_value", 0)
-                rate = rate_value
-                if amortized:
-                    rate = get_amortized_monthly_cost_model_rate(rate_value, start_date)
-                # The SQL file already filters results that have the tag key
-                cpu_statement_list.append(
-                    f"""
-                        ELSE {cpu_distribution_term}
-                            * {rate}::decimal
-                    """
-                )
-                memory_statement_list.append(
-                    f"""
-                        ELSE {memory_distribution_term}
-                            * {rate}::decimal
-                    """
-                )
+                cpu_statement_list.append(f"ELSE {cpu_distribution_term} * %(case_default)s::decimal")
+                memory_statement_list.append(f"ELSE {memory_distribution_term} * %(case_default)s::decimal")
             cpu_statement_list.append("END as cost_model_cpu_cost")
             memory_statement_list.append("END as cost_model_memory_cost")
             if self._distribution == metric_constants.CPU:
@@ -184,45 +163,34 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
                 )
         return case_dict
 
-    def _build_labels_case_statement(self, rate_dict, label_type, default_rate=None):
-        """Build a CASE statement to set pod or volume labels for tag base monthly SQL."""
+    @staticmethod
+    def _build_labels_case_statement(rate_dict, label_type, default_rate=None):
+        """Keep the matched label as JSONB for both allocated and unallocated rows."""
         case_dict = {}
+        label = f"{label_type}->>%(case_key)s"
         for tag_key, tag_value_rates in rate_dict.items():
-            statement_list = ["CASE"]
-            for tag_value in tag_value_rates:
-                statement_list.append(
-                    f"""
-                        WHEN {label_type}->>'{tag_key}'='{tag_value}'
-                            THEN '{{"{tag_key}": "{tag_value}"}}'
-                    """
-                )
             if default_rate:
-                statement_list.append(
-                    f"""
-                    ELSE '{{"{tag_key}": "' || cast({label_type}->>'{tag_key}' as text) || '"}}'
-                    """
-                )
-            statement_list.append(f"END as {label_type}")
-            case_dict[tag_key] = "\n".join(statement_list)
+                match = f"{label} IS NOT NULL"
+            else:
+                values = ", ".join(f"%(case_value_{index})s" for index in range(len(tag_value_rates)))
+                match = f"{label} IN ({values})"
+            single_label = f"jsonb_build_object(%(case_key)s::text, {label})"
+            case_dict[tag_key] = f"CASE WHEN {match} THEN {single_label} END as {label_type}"
         return case_dict
 
-    def _build_volume_tag_cost_case_statements(self, rate_dict, start_date, default_rate_dict={}):
-        """Given a tag key, value, and rate return a CASE SQL statement."""
+    @staticmethod
+    def _build_volume_tag_cost_case_statements(rate_dict, default_rate_dict):
+        """Build the PVC expressions using the same bound rates as node costs."""
         case_dict = {}
         for tag_key, tag_value_rates in rate_dict.items():
             volume_statement_list = ["CASE"]
-            for tag_value, rate_value in tag_value_rates.items():
-                rate = get_amortized_monthly_cost_model_rate(rate_value, start_date)
+            for index in range(len(tag_value_rates)):
                 volume_statement_list.append(
-                    f"""
-                        WHEN volume_labels->>'{tag_key}'='{tag_value}'
-                            THEN {rate}::decimal / vc.pvc_count
-                    """
+                    f"WHEN volume_labels->>%(case_key)s = %(case_value_{index})s "
+                    f"THEN %(case_rate_{index})s::decimal / vc.pvc_count"
                 )
             if default_rate_dict:
-                rate_value = default_rate_dict.get(tag_key, {}).get("default_value", 0)
-                rate = get_amortized_monthly_cost_model_rate(rate_value, start_date)
-                volume_statement_list.append(f"ELSE {rate}::decimal / vc.pvc_count")
+                volume_statement_list.append("ELSE %(case_default)s::decimal / vc.pvc_count")
             volume_statement_list.append("END as cost_model_volume_cost")
             case_dict[tag_key] = (
                 "0::decimal as cost_model_cpu_cost",
@@ -231,24 +199,13 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
             )
         return case_dict
 
-    def _node_statements(self, rates, start_date, default_rates, *, node_core, amortized):
-        cost_case_statements = self._build_node_tag_cost_case_statements(
-            rates, start_date, default_rates, node_core=node_core, amortized=amortized
-        )
+    def _node_statements(self, rates, default_rates, *, node_core):
+        cost_case_statements = self._build_node_tag_cost_case_statements(rates, default_rates, node_core=node_core)
         unallocated_cost_case_statements = self._build_node_tag_cost_case_statements(
-            rates,
-            start_date,
-            default_rates,
-            unallocated=True,
-            node_core=node_core,
-            amortized=amortized,
+            rates, default_rates, unallocated=True, node_core=node_core
         )
         labels_case_statement = self._build_labels_case_statement(rates, "pod_labels", default_rate=default_rates)
-        return (
-            cost_case_statements,
-            unallocated_cost_case_statements,
-            labels_case_statement,
-        )
+        return cost_case_statements, unallocated_cost_case_statements, labels_case_statement
 
     def _get_all_monthly_tag_based_case_statements(self, openshift_resource_type, rates, default_rates, start_date):
         """Call and organize cost, unallocated, and label case statements."""
@@ -256,15 +213,13 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
         combined_case_statements = {}
         if openshift_resource_type in ["Node", "Node_Core_Month"]:
             node_core = metric_constants.OCP_NODE_CORE_MONTH if openshift_resource_type == "Node_Core_Month" else ""
-            (cost_case_statements, unallocated_cost_case_statements, labels_case_statement,) = self._node_statements(
-                rates,
-                start_date,
-                default_rates,
-                node_core=node_core,
-                amortized=True,
-            )
+            (
+                cost_case_statements,
+                unallocated_cost_case_statements,
+                labels_case_statement,
+            ) = self._node_statements(rates, default_rates, node_core=node_core)
         elif openshift_resource_type == "PVC":
-            cost_case_statements = self._build_volume_tag_cost_case_statements(rates, start_date, default_rates)
+            cost_case_statements = self._build_volume_tag_cost_case_statements(rates, default_rates)
             # No unallocated cost for volumes
             unallocated_cost_case_statements = {}
             labels_case_statement = self._build_labels_case_statement(
@@ -273,7 +228,8 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
 
         for tag_key in cost_case_statements:
             combined_case_statements[tag_key] = {
-                "cost": cost_case_statements.get(tag_key, {}),
+                "params": self._tag_case_params(tag_key, rates[tag_key], default_rates, start_date, amortized=True),
+                "cost": cost_case_statements[tag_key],
                 "unallocated": unallocated_cost_case_statements.get(tag_key, {}),
                 "labels": labels_case_statement.get(tag_key, {}),
             }
@@ -281,16 +237,15 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
 
     def _get_all_node_hour_tag_based_case_statements(self, rates, default_rates, start_date):
         """Call and organize cost, unallocated, and label case statements."""
-        (cost_case_statements, unallocated_cost_case_statements, labels_case_statement,) = self._node_statements(
-            rates,
-            start_date,
-            default_rates,
-            node_core=metric_constants.OCP_NODE_CORE_HOUR,
-            amortized=False,
-        )
+        (
+            cost_case_statements,
+            unallocated_cost_case_statements,
+            labels_case_statement,
+        ) = self._node_statements(rates, default_rates, node_core=metric_constants.OCP_NODE_CORE_HOUR)
         return {
             tag_key: {
-                "cost": cost_case_statements.get(tag_key, {}),
+                "params": self._tag_case_params(tag_key, rates[tag_key], default_rates, start_date, amortized=False),
+                "cost": cost_case_statements[tag_key],
                 "unallocated": unallocated_cost_case_statements.get(tag_key, {}),
                 "labels": labels_case_statement.get(tag_key, {}),
             }
