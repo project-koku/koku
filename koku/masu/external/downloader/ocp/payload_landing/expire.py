@@ -71,5 +71,5 @@ def expire_ingress_staging():
         if not should_continue:
             break
     if total_deleted:
-        LOG.info(log_json(msg="expired processed ingress staging rows", count=total_deleted))
+        LOG.info(log_json(msg="expired processed ingress staging rows", count=total_deleted, jira="COST-8282"))
     return total_deleted
