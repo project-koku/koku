@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
@@ -34,7 +34,7 @@ jobs:
       - name: Get changed files
         id: changed-files
         continue-on-error: true
-        uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         with:
           escape_json: false
           fail_on_initial_diff_error: true
