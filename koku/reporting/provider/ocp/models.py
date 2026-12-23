@@ -1070,6 +1070,7 @@ class RatesToUsage(models.Model):
             ),
             models.Index(fields=["rate_id"], name="ratestousage_rate_id_idx"),
             models.Index(fields=["cost_model_id"], name="ratestousage_cost_model_id_idx"),
+            models.Index(fields=["catalog_item_uuid"], name="ratestousage_cat_item_uuid_idx"),
         ]
 
     uuid = models.UUIDField(primary_key=True, default=uuid4)
@@ -1121,6 +1122,7 @@ class RatesToUsage(models.Model):
     resource_id = models.CharField(max_length=253, null=True)
     persistentvolume = models.CharField(max_length=253, null=True)
     storageclass = models.CharField(max_length=253, null=True)
+    catalog_item_uuid = models.UUIDField(null=True)
 
 
 class OCPCostUIBreakDownP(models.Model):

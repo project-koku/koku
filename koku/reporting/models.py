@@ -70,6 +70,7 @@ from reporting.provider.azure.openshift.models import OCPAzureStorageSummaryP
 from reporting.provider.azure.openshift.models import OCPAzureTagsSummary
 from reporting.provider.events.models import EventsCostEntryBill
 from reporting.provider.events.models import EventsCostEntryLineItemDailySummary
+from reporting.provider.events.models import EventsCostSummaryByCatalogP
 from reporting.provider.events.models import EventsCostSummaryByProjectP
 from reporting.provider.events.models import EventsCostSummaryByServiceP
 from reporting.provider.events.models import EventsCostSummaryByTenantP

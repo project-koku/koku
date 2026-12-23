@@ -60,6 +60,7 @@ class EventsCostEntryLineItemDailySummary(models.Model):
             models.Index(fields=["service"], name="events_sum_service_idx"),
             models.Index(fields=["meter"], name="events_sum_meter_idx"),
             models.Index(fields=["cluster_id"], name="events_sum_cluster_id_idx"),
+            models.Index(fields=["catalog_item_uuid"], name="events_sum_cat_item_uuid_idx"),
             GinIndex(fields=["tags"], name="events_tags_idx"),
         ]
 
@@ -78,6 +79,8 @@ class EventsCostEntryLineItemDailySummary(models.Model):
     service = models.CharField(max_length=256)
     meter = models.CharField(max_length=256)
     catalog_item = models.CharField(max_length=256, null=True)
+    catalog_item_uuid = models.UUIDField(null=True)
+    billing_mode = models.CharField(max_length=24, null=True)
     instance_type = models.CharField(max_length=128, null=True)
     resource_id = models.CharField(max_length=256, null=True)
     resource_name = models.CharField(max_length=256, null=True)
@@ -298,3 +301,45 @@ class EventsUsageSummaryByMeterP(models.Model):
     source_uuid = models.ForeignKey(
         "reporting.TenantAPIProvider", on_delete=models.CASCADE, unique=False, null=True, db_column="source_uuid"
     )
+
+
+class EventsCostSummaryByCatalogP(models.Model):
+    """Partitioned UI summary table for daily Events cost grouped by catalog item.
+
+    Carries plain indexed UUID columns (no FK constraints) per Koku's
+    partitioned-table policy.
+    """
+
+    class PartitionInfo:
+        partition_type = "RANGE"
+        partition_cols = ["usage_start"]
+
+    class Meta:
+        """Meta for EventsCostSummaryByCatalogP."""
+
+        db_table = "reporting_events_cost_summary_by_catalog_p"
+        indexes = [
+            models.Index(fields=["usage_start"], name="evcostsumm_cat_usage_start"),
+            models.Index(fields=["catalog_uuid"], name="evcostsumm_cat_catalog_uuid"),
+            models.Index(fields=["catalog_item_uuid"], name="evcostsumm_cat_item_uuid"),
+            models.Index(fields=["external_sku"], name="evcostsumm_cat_ext_sku"),
+            models.Index(fields=["usage_start", "source_uuid"], name="evcostsumm_cat_start_src"),
+        ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4)
+    usage_start = models.DateField(null=False)
+    usage_end = models.DateField(null=False)
+    tenant_id = models.CharField(max_length=256)
+    project_id = models.CharField(max_length=256, null=True)
+    catalog_uuid = models.UUIDField(null=True)
+    catalog_name = models.CharField(max_length=255, null=True)
+    catalog_item_uuid = models.UUIDField(null=True)
+    external_sku = models.CharField(max_length=255, null=True)
+    catalog_item_name = models.CharField(max_length=255, null=True)
+    object_type = models.CharField(max_length=16, null=True)
+    billing_mode = models.CharField(max_length=24, null=True)
+    cost_type = models.CharField(max_length=32, default="Infrastructure", db_default="Infrastructure")
+    raw_cost = models.DecimalField(max_digits=30, decimal_places=15, null=True)
+    markup_cost = models.DecimalField(max_digits=30, decimal_places=15, null=True)
+    currency = models.CharField(max_length=10)
+    source_uuid = models.UUIDField(null=True)

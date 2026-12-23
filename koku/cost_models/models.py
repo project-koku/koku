@@ -9,7 +9,11 @@ from django.contrib.postgres.fields import ArrayField
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection
 from django.db import models
+from django.db.models import F
 from django.db.models import JSONField
+from django.db.models import Q
+from django.db.models import Value
+from django.db.models.functions import Coalesce
 from django.db.models.signals import post_delete
 from django.db.models.signals import post_save
 from django.db.models.signals import pre_save
@@ -24,6 +28,21 @@ DEFAULT_DISTRIBUTION = "cpu"
 COST_TYPE_CHOICES = (
     ("Infrastructure", "Infrastructure"),
     ("Supplementary", "Supplementary"),
+)
+CATALOG_SOURCE_CHOICES = (
+    ("manual", "manual"),
+    ("osac", "osac"),
+)
+CATALOG_OBJECT_TYPE_CHOICES = (
+    ("VM", "VM"),
+    ("node", "node"),
+    ("pod", "pod"),
+    ("PVC", "PVC"),
+    ("cluster", "cluster"),
+)
+CATALOG_MEASUREMENT_CHOICES = (
+    ("hour", "hour"),
+    ("month", "month"),
 )
 
 
@@ -298,5 +317,160 @@ class MonthlyExchangeRate(models.Model):
     target_currency = models.CharField(max_length=5)
     exchange_rate = models.DecimalField(max_digits=33, decimal_places=15)
     rate_type = models.CharField(max_length=10, choices=RateType.choices)
+    created_timestamp = models.DateTimeField(auto_now_add=True)
+    updated_timestamp = models.DateTimeField(auto_now=True)
+
+
+class Catalog(models.Model):
+    """A service catalog grouping catalog items (manual or synced from OSAC).
+
+    Uses soft-delete (deleted_at) and NO database-level ON DELETE CASCADE so
+    historical closed-month reports keep resolving catalog labels safely.
+    """
+
+    class Meta:
+        db_table = "cost_model_catalog"
+        ordering = ["name"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(source__in=["manual", "osac"]),
+                name="chk_catalog_source",
+            ),
+            models.UniqueConstraint(
+                fields=["name"],
+                condition=Q(deleted_at__isnull=True),
+                name="uq_catalog_name_active",
+            ),
+            models.UniqueConstraint(
+                fields=["source", "external_id"],
+                condition=Q(external_id__isnull=False, deleted_at__isnull=True),
+                name="uq_catalog_source_ext_active",
+            ),
+        ]
+
+    uuid = models.UUIDField(primary_key=True, default=uuid4)
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="", db_default="")
+    enabled = models.BooleanField(default=True, db_default=True)
+    version = models.PositiveIntegerField(default=1, db_default=1)
+    source = models.CharField(
+        max_length=16,
+        choices=CATALOG_SOURCE_CHOICES,
+        default="manual",
+        db_default="manual",
+    )
+    external_id = models.CharField(max_length=255, null=True, blank=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    created_timestamp = models.DateTimeField(auto_now_add=True)
+    updated_timestamp = models.DateTimeField(auto_now=True)
+
+
+class CatalogItem(models.Model):
+    """A billable SKU inside a Catalog (manual or synced from OSAC).
+
+    Protected FK (ON DELETE NO ACTION) + soft-delete (deleted_at) ensure no
+    implicit DB cascades while allowing immediate SKU/name reuse after removal.
+    """
+
+    class Meta:
+        db_table = "cost_model_catalog_item"
+        ordering = ["name"]
+        indexes = [
+            models.Index(fields=["catalog"], name="idx_catalog_item_catalog_id"),
+            models.Index(fields=["external_sku"], name="idx_catalog_item_external_sku"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(object_type__in=["VM", "node", "pod", "PVC", "cluster"]),
+                name="chk_catalog_item_object_type",
+            ),
+            models.CheckConstraint(
+                condition=Q(source__in=["manual", "osac"]),
+                name="chk_catalog_item_source",
+            ),
+            models.UniqueConstraint(
+                F("external_sku"),
+                Coalesce("osac_tenant_id", Value("")),
+                condition=Q(deleted_at__isnull=True),
+                name="uq_catalog_item_sku_active",
+            ),
+            models.UniqueConstraint(
+                F("name"),
+                Coalesce("osac_tenant_id", Value("")),
+                condition=Q(deleted_at__isnull=True),
+                name="uq_catalog_item_name_active",
+            ),
+            models.UniqueConstraint(
+                fields=["source", "external_type", "external_id"],
+                condition=Q(external_id__isnull=False, deleted_at__isnull=True),
+                name="uq_catalog_item_source_ext_active",
+            ),
+        ]
+
+    uuid = models.UUIDField(primary_key=True, default=uuid4)
+    catalog = models.ForeignKey("Catalog", on_delete=models.PROTECT, related_name="items")
+    external_sku = models.CharField(max_length=255)
+    external_id = models.CharField(max_length=255, null=True, blank=True)
+    osac_tenant_id = models.CharField(max_length=255, null=True, blank=True)
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="", db_default="")
+    object_type = models.CharField(max_length=16, choices=CATALOG_OBJECT_TYPE_CHOICES)
+    external_type = models.CharField(max_length=32, null=True, blank=True)
+    published = models.BooleanField(default=True, db_default=True)
+    source = models.CharField(
+        max_length=16,
+        choices=CATALOG_SOURCE_CHOICES,
+        default="manual",
+        db_default="manual",
+    )
+    osac_version = models.IntegerField(null=True, blank=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    created_timestamp = models.DateTimeField(auto_now_add=True)
+    updated_timestamp = models.DateTimeField(auto_now=True)
+
+
+class CatalogItemRate(models.Model):
+    """Normalized catalog SKU rate row attached to an existing PriceList.
+
+    Uses ON DELETE NO ACTION (models.PROTECT) so catalog/item/price-list
+    deletions always execute explicit ordered SQL instead of DB cascades.
+    """
+
+    class Meta:
+        db_table = "cost_model_catalog_item_rate"
+        indexes = [
+            models.Index(fields=["catalog_item"], name="idx_cir_catalog_item"),
+            models.Index(fields=["price_list"], name="idx_cir_price_list"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(measurement__in=["hour", "month"]),
+                name="chk_cir_measurement",
+            ),
+            models.CheckConstraint(
+                condition=Q(rate__gte=0),
+                name="chk_cir_rate_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(cost_type__in=["Infrastructure", "Supplementary"]),
+                name="chk_cir_cost_type",
+            ),
+            models.UniqueConstraint(
+                fields=["price_list", "catalog_item"],
+                name="uq_price_list_catalog_item",
+            ),
+        ]
+
+    uuid = models.UUIDField(primary_key=True, default=uuid4)
+    price_list = models.ForeignKey("PriceList", on_delete=models.PROTECT, related_name="catalog_item_rates")
+    catalog_item = models.ForeignKey("CatalogItem", on_delete=models.PROTECT, related_name="price_list_rates")
+    measurement = models.CharField(max_length=16, choices=CATALOG_MEASUREMENT_CHOICES)
+    rate = models.DecimalField(max_digits=33, decimal_places=15)
+    cost_type = models.CharField(
+        max_length=20,
+        choices=COST_TYPE_CHOICES,
+        default="Infrastructure",
+        db_default="Infrastructure",
+    )
     created_timestamp = models.DateTimeField(auto_now_add=True)
     updated_timestamp = models.DateTimeField(auto_now=True)
