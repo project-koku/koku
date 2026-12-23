@@ -13,6 +13,7 @@ from decimal import Decimal
 from enum import Enum
 from math import ceil
 from pathlib import Path
+from time import perf_counter
 from typing import Annotated
 from typing import Any
 from typing import Literal
@@ -848,11 +849,16 @@ def _collect_s3_objects_for_day(
     reportdatestart: str,
     request_id: str,
     context: dict,
+    scan_stats: dict[str, int | float] | None = None,
 ) -> dict[str, list[dict]] | None:
     """Scan S3 paths and group objects by manifestid for a specific day.
 
     Returns a dict of {manifestid: [{key, reportnumhours}]} or None on S3 error.
+    scan_stats records elapsed time, objects listed, and attempted metadata loads (not SDK retries).
     """
+    scan_started = perf_counter()
+    scan_stats = {} if scan_stats is None else scan_stats
+    scan_stats.update(objects_listed=0, metadata_reads=0)
     manifest_groups: dict[str, list[dict]] = {}
     bucket = None
     for s3_path in s3_paths:
@@ -863,9 +869,11 @@ def _collect_s3_objects_for_day(
                 resource = get_s3_resource(settings.S3_ACCESS_KEY, settings.S3_SECRET, settings.S3_REGION)
                 bucket = resource.Bucket(settings.S3_BUCKET_NAME)
             for obj_summary in bucket.objects.filter(Prefix=s3_path):
+                scan_stats["objects_listed"] += 1
                 if reportdatestart not in obj_summary.key:
                     continue
                 existing_object = obj_summary.Object()
+                scan_stats["metadata_reads"] += 1
                 obj_date = existing_object.metadata.get("reportdatestart")
                 if obj_date != reportdatestart:
                     continue
@@ -879,13 +887,20 @@ def _collect_s3_objects_for_day(
                     }
                 )
         except (EndpointConnectionError, ClientError) as err:
+            scan_stats["scan_elapsed_ms"] = round((perf_counter() - scan_started) * 1000, 3)
             LOG.warning(
                 log_json(
-                    request_id, msg="post-write dedup: unable to list s3 objects", context=context, s3_path=s3_path
+                    request_id,
+                    msg="post-write dedup: unable to list s3 objects",
+                    context=context,
+                    s3_path=s3_path,
+                    reportdatestart=reportdatestart,
+                    **scan_stats,
                 ),
                 exc_info=err,
             )
             return None
+    scan_stats["scan_elapsed_ms"] = round((perf_counter() - scan_started) * 1000, 3)
     return manifest_groups
 
 
@@ -912,11 +927,14 @@ def deduplicate_s3_objects_by_metadata(
     if int_current_hours is None:
         return []
 
-    manifest_groups = _collect_s3_objects_for_day(s3_paths, reportdatestart, request_id, context)
+    scan_stats = {}
+    manifest_groups = _collect_s3_objects_for_day(s3_paths, reportdatestart, request_id, context, scan_stats)
     if manifest_groups is None:
         return []
 
+    selection_started = perf_counter()
     keys_to_delete = select_manifests_to_delete(manifest_groups, current_manifest_id, int_current_hours)
+    selection_elapsed_ms = round((perf_counter() - selection_started) * 1000, 3)
 
     collected_objects = sum(len(objs) for objs in manifest_groups.values())
     LOG.info(
@@ -931,6 +949,8 @@ def deduplicate_s3_objects_by_metadata(
             manifest_ids=list(manifest_groups.keys()),
             objects_found=collected_objects,
             keys_to_delete=len(keys_to_delete),
+            selection_elapsed_ms=selection_elapsed_ms,
+            **scan_stats,
         )
     )
 

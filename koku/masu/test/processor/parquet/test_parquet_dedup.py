@@ -71,7 +71,13 @@ class TestParquetPostWriteDedup(MasuTestCase):
             current_manifest_id=str(self.manifest_id),
             current_reportnumhours="24",
             reportdatestart="2026-01-15",
-            context=self.processor.error_context,
+            context={
+                **self.processor.error_context,
+                "filename": filename.name,
+                "manifest_id": str(self.manifest_id),
+                "report_type": "pod_usage",
+                "reportdatestart": "2026-01-15",
+            },
         )
         mock_delete.assert_not_called()
 
@@ -88,8 +94,56 @@ class TestParquetPostWriteDedup(MasuTestCase):
         mock_delete.assert_called_once_with(
             "test-trace",
             ["superseded_file_1.parquet", "superseded_file_2.parquet"],
-            self.processor.error_context,
+            {
+                **self.processor.error_context,
+                "filename": filename.name,
+                "manifest_id": str(self.manifest_id),
+                "report_type": "pod_usage",
+                "reportdatestart": "2026-01-15",
+            },
         )
+
+    @patch("masu.processor.parquet.parquet_report_processor.LOG")
+    @patch("masu.processor.parquet.parquet_report_processor.perf_counter")
+    @patch("masu.processor.parquet.parquet_report_processor.delete_s3_objects")
+    @patch("masu.processor.parquet.parquet_report_processor.deduplicate_s3_objects_by_metadata")
+    def test_dedup_logs_elapsed_times(self, mock_dedup, mock_delete, mock_clock, mock_log):
+        """Time the whole hook and deletion separately, including the no-duplicates case."""
+        filename = Path("pod_usage.2026-01-15.42.0.csv")
+        cases = [
+            {"keys": [], "clock": [10.0, 12.5], "delete_ms": 0.0, "total_ms": 2500.0},
+            {"keys": ["old.parquet"], "clock": [10.0, 12.0, 12.5, 13.0], "delete_ms": 500.0, "total_ms": 3000.0},
+        ]
+        for case in cases:
+            with self.subTest(keys=case["keys"]):
+                mock_log.reset_mock()
+                mock_delete.reset_mock()
+                mock_dedup.return_value = case["keys"]
+                mock_clock.side_effect = case["clock"]
+
+                self.processor._deduplicate_after_write(filename)
+
+                self.assertEqual(mock_log.info.call_count, 2)
+                started = mock_log.info.call_args_list[0].args[0]
+                completed = mock_log.info.call_args_list[1].args[0]
+                self.assertEqual(started["message"], "OCP parquet post-write dedup started")
+                self.assertEqual(completed["message"], "OCP parquet post-write dedup complete")
+                for record in (started, completed):
+                    self.assertEqual(record["filename"], filename.name)
+                    self.assertEqual(record["tracing_id"], "test-trace")
+                    self.assertEqual(record["manifest_id"], str(self.manifest_id))
+                    self.assertEqual(record["report_type"], "pod_usage")
+                    self.assertEqual(record["reportdatestart"], "2026-01-15")
+                    self.assertEqual(record["reportnumhours"], "24")
+                self.assertEqual(completed["delete_elapsed_ms"], case["delete_ms"])
+                self.assertEqual(completed["total_elapsed_ms"], case["total_ms"])
+                self.assertEqual(completed["files_deleted"], len(case["keys"]))
+                if case["keys"]:
+                    mock_delete.assert_called_once_with(
+                        "test-trace", case["keys"], mock_dedup.call_args.kwargs["context"]
+                    )
+                else:
+                    mock_delete.assert_not_called()
 
     @patch("masu.processor.parquet.parquet_report_processor.deduplicate_s3_objects_by_metadata")
     @patch("masu.processor.parquet.parquet_report_processor.delete_s3_objects")
