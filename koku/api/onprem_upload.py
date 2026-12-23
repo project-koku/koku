@@ -286,6 +286,14 @@ def _payload_value(encoded, context):
     return {**context, "b64_identity": encoded, "service": "hccm", "onprem_direct_upload": True}
 
 
+def _find_staging_row(scoped_org, cluster_id, assembly_id):
+    """Return the existing non-failed row for this assembly, mapping a fault to 503."""
+    try:
+        return find_assembly_staging_row(scoped_org, cluster_id, assembly_id)
+    except DatabaseError as error:
+        raise UploadRequestError(HTTPStatus.SERVICE_UNAVAILABLE, "Unable to stage report.") from error
+
+
 def _insert_staging_lock(request_id, scoped_org, account, manifest, value):
     """Create the in-flight staging row for this assembly before staging.
 
@@ -297,7 +305,7 @@ def _insert_staging_lock(request_id, scoped_org, account, manifest, value):
     after a staging failure, or moved to failed) frees the key, so the insert
     is retried once before answering.
     """
-    existing = find_assembly_staging_row(scoped_org, manifest.cluster_id, manifest.uuid)
+    existing = _find_staging_row(scoped_org, manifest.cluster_id, manifest.uuid)
     if existing is not None:
         return existing
     now = timezone.now()
@@ -316,7 +324,7 @@ def _insert_staging_lock(request_id, scoped_org, account, manifest, value):
             )
             return None
         except IntegrityError:
-            existing = find_assembly_staging_row(scoped_org, manifest.cluster_id, manifest.uuid)
+            existing = _find_staging_row(scoped_org, manifest.cluster_id, manifest.uuid)
             if existing is not None:
                 return existing
         except DatabaseError as error:
@@ -334,7 +342,11 @@ def _delete_staging_lock(request_id):
 
 def _record_lock_s3_key(request_id, tar_key):
     """Record the staged tar on the lock so stale-lock cleanup will not delete it."""
-    IngressStagingPayload.objects.filter(request_id=request_id).update(s3_key=tar_key)
+    updated = IngressStagingPayload.objects.filter(request_id=request_id).update(s3_key=tar_key)
+    if not updated:
+        # The lock was reclaimed mid-write. The durable marker lets the beat
+        # recreate the row, so the upload is still accepted.
+        LOG.warning(log_json(request_id, msg="ingress staging lock vanished before its s3_key was recorded"))
 
 
 def _stage_report(request_id, report, manifest, value, context):

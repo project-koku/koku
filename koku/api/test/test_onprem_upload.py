@@ -19,6 +19,7 @@ from uuid import uuid4
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
 from django.db import IntegrityError
+from django.db import OperationalError as DbOperationalError
 from django.test import override_settings
 from django.test import TestCase
 from django.urls import clear_url_caches
@@ -278,6 +279,17 @@ class OnPremUploadTests(TestCase):
 
         self.storage.side_effect = self.write_object
         self.assert_wire_response(self.post_archive(archive), 202)
+
+    def test_assembly_lookup_failure_maps_to_503(self):
+        """A database fault answering the assembly lookup is a 503, not a 500."""
+        archive = make_report()
+        with patch("api.onprem_upload.find_assembly_staging_row", side_effect=DbOperationalError("db down")):
+            response = self.post_archive(archive)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"detail": "Unable to stage report."})
+        self.assert_no_staging()
+        self.assertEqual(IngressStagingPayload.objects.count(), 0)
 
     def test_durable_stage_keeps_lock_when_s3_key_update_fails(self):
         """A failed row update after the marker is written still accepts the upload.

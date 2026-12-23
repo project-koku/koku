@@ -674,11 +674,38 @@ class IngressStagingTests(MasuTestCase):
         mock_enqueue.assert_not_called()
         self.assertEqual(mock_delete.call_count, 2)
 
+    def test_register_keeps_marker_when_winner_is_keyless(self):
+        """Test that a keyless in-flight lock does not consume a durable copy.
+
+        The winning row is only the upload view's reservation; its tar is not
+        staged yet, and dropping this copy for it could leave neither request
+        with the report if the reservation fails. The marker stays so the beat
+        retries after the winner stages or stale-lock cleanup frees the key.
+        """
+        self._pending_row("assembly-keyless-winner", s3_key=None, assembly_id="assembly-1")
+        request_id = "assembly-keyless-duplicate"
+        s3_key = f"data/ingress_staging/{request_id}.tar.gz"
+        document = self._marker_document(request_id, s3_key)
+        with (
+            patch("masu.external.downloader.ocp.payload_landing.register._read_marker_json", return_value=document),
+            patch(
+                "masu.external.downloader.ocp.payload_landing.register.delete_s3_objects",
+                return_value=[{"Key": "deleted"}],
+            ) as mock_delete,
+            patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
+        ):
+            register_ingress_staging_marker(request_id)
+
+        self.assertFalse(IngressStagingPayload.objects.filter(request_id=request_id).exists())
+        mock_delete.assert_not_called()
+        mock_enqueue.assert_not_called()
+
     def test_register_resolves_assembly_uniqueness_race(self):
         """Test that an insert losing the assembly race takes the duplicate path.
 
-        The uniqueness constraint fires for a different request ID, so no row
-        for this request exists: the conflicting row wins and this copy is
+        The pre-registration lookup sees nothing, so the insert runs and the
+        uniqueness constraint fires for a different request ID: no row for
+        this request exists, the conflicting row wins and this copy is
         dropped instead of crashing the registration worker.
         """
         original = self._pending_row("race-original", assembly_id="assembly-1")
@@ -687,6 +714,10 @@ class IngressStagingTests(MasuTestCase):
         document = self._marker_document(request_id, s3_key)
         with (
             patch("masu.external.downloader.ocp.payload_landing.register._read_marker_json", return_value=document),
+            patch(
+                "masu.external.downloader.ocp.payload_landing.register.find_assembly_staging_row",
+                side_effect=[None, original],
+            ),
             patch.object(
                 IngressStagingPayload.objects, "get_or_create", side_effect=IntegrityError("assembly conflict")
             ),
@@ -837,6 +868,51 @@ class IngressStagingTests(MasuTestCase):
             reconcile_ingress_staging()
 
         self.assertTrue(IngressStagingPayload.objects.filter(request_id=stale.request_id).exists())
+
+    def test_reconcile_recovers_receipt_only_lock(self):
+        """Test that a lock with a receipt but no marker is queued for registration.
+
+        The upload died between the receipt and marker writes. Registration
+        from the receipt fills in the row's S3 key so processing can start;
+        without it the keyless row would never be claimable and the assembly
+        key would never reopen.
+        """
+        stale = self._pending_row(
+            "stale-lock-receipt-only", s3_key=None, stored_at=timezone.now() - timedelta(minutes=11)
+        )
+        with (
+            patch(
+                "masu.external.downloader.ocp.payload_landing.reconcile._s3_key_exists",
+                side_effect=[False, True],
+            ) as mock_exists,
+            patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
+        ):
+            reconcile_ingress_staging()
+
+        self.assertTrue(IngressStagingPayload.objects.filter(request_id=stale.request_id).exists())
+        self.assertEqual(
+            [call.args[1] for call in mock_exists.call_args_list],
+            [_pending_marker_key(stale.request_id), _receipt_key(stale.request_id)],
+        )
+        mock_enqueue.assert_called_once_with(
+            REGISTER_INGRESS_STAGING_TASK,
+            args=[stale.request_id],
+            queue=get_customer_queue(self.schema, OCPQueue),
+        )
+
+    def test_reconcile_stale_lock_scan_is_bounded(self):
+        """Test that one beat checks at most one reconcile batch of stale locks."""
+        oldest = self._pending_row("stale-lock-oldest", s3_key=None, stored_at=timezone.now() - timedelta(minutes=12))
+        newer = self._pending_row("stale-lock-newer", s3_key=None, stored_at=timezone.now() - timedelta(minutes=11))
+        with (
+            patch("masu.external.downloader.ocp.payload_landing.reconcile.INGRESS_STAGING_RECONCILE_BATCH", 1),
+            patch("masu.external.downloader.ocp.payload_landing.reconcile._s3_key_exists", return_value=False),
+            patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task"),
+        ):
+            reconcile_ingress_staging()
+
+        self.assertFalse(IngressStagingPayload.objects.filter(request_id=oldest.request_id).exists())
+        self.assertTrue(IngressStagingPayload.objects.filter(request_id=newer.request_id).exists())
 
     def test_reconcile_registers_pending_markers(self):
         """Test that the beat inserts a row from a pending marker and records the marker gauges."""

@@ -109,6 +109,19 @@ def _staging_row_defaults(value, s3_key, cluster_id, assembly_id, now):
     }
 
 
+def _require_durable_winner(row):
+    """A copy may only be dropped for a winner that owns its staged tar.
+
+    A keyless row is the in-flight lock an upload wrote before staging, not
+    durable evidence: its request can still fail staging and delete the lock,
+    leaving neither copy. Raise KafkaMsgHandlerError so the marker stays and
+    the beat retries once the lock stages its tar or stale-lock cleanup frees
+    the assembly key.
+    """
+    if row.s3_key is None:
+        raise KafkaMsgHandlerError("Another copy of this assembly is in flight.")
+
+
 def _resolve_insert_integrity_error(request_id, defaults, cluster_id, assembly_id):
     """Return (row, duplicate) for an insert that hit a uniqueness constraint.
 
@@ -124,6 +137,7 @@ def _resolve_insert_integrity_error(request_id, defaults, cluster_id, assembly_i
         existing = find_assembly_staging_row(defaults["org_id"], cluster_id, assembly_id)
         if existing is None:
             raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
+        _require_durable_winner(existing)
         return existing, True
 
 
@@ -151,7 +165,9 @@ def _save_staging_row(request_id, value, s3_key, cluster_id, assembly_id, now):
     try:
         existing = find_assembly_staging_row(defaults["org_id"], cluster_id, assembly_id)
         if existing is not None and existing.request_id != request_id:
-            # A different request ID already staged this assembly.
+            # A different request ID already staged this assembly. Its tar
+            # must be durable before this copy is dropped for it.
+            _require_durable_winner(existing)
             return existing, True
         try:
             row, created = IngressStagingPayload.objects.get_or_create(request_id=request_id, defaults=defaults)
@@ -192,8 +208,9 @@ def _register_staging_document(document, pending_key):
     marker stays so the next beat can retry. A row that already has an
     ``s3_key`` is not reset. Extract is not enqueued when the row is already
     processed. When a different request ID already staged the same assembly,
-    that row wins, this copy's objects are deleted, and extract is enqueued
-    for the winning row only.
+    that row wins once its tar is durable, this copy's objects are deleted,
+    and extract is enqueued for the winning row only. A keyless winner leaves
+    the marker for the beat to retry.
     """
     request_id = document.get("request_id")
     s3_key = document.get("s3_key")
