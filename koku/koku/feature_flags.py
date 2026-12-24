@@ -34,7 +34,9 @@ class MockUnleashClient:
         "cost-management.backend.ocp_gpu_cost_model": True,
         "cost-management.backend.disable-ingress-rate-limit": True,
         "cost-management.backend.override_customer_group_by_limit": False,
-        "cost-management.backend.constant-currency": False,
+        # Static exchange rates (MonthlyExchangeRate) are the only conversion
+        # source on on-prem installs without CURRENCY_URL; reports must use them.
+        "cost-management.backend.constant-currency": True,
         # No Hive rolling-deploy race on-prem; keep partition writes aligned with SaaS.
         "cost-management.backend.ocp_hive_zero_pad_partitions": True,
     }
@@ -52,12 +54,6 @@ class MockUnleashClient:
 
     def is_enabled(self, feature_name: str, context: dict = None, fallback_function=None, **kwargs):
         """Return fallback value for feature flags."""
-        # ONPREM IQE test setting for constant-currency feature flag
-        # Set to True to enable constant-currency in ONPREM IQE test runs
-        # Set to False to disable (current setting)
-        if self.onprem and settings.IQE_TEST_RUN and feature_name == "cost-management.backend.constant-currency":
-            return True
-
         if self.onprem and feature_name in self.ONPREM_FLAG_DEFAULTS:
             return self.ONPREM_FLAG_DEFAULTS[feature_name]
 
