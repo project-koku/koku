@@ -13,11 +13,17 @@ from django.utils import timezone
 from api.common import log_json
 from common.queues import OCPQueue
 from koku import celery_app
+from masu.external.downloader.ocp.exceptions import KafkaMsgHandlerError
 from masu.external.downloader.ocp.payload_landing.claim import processing_reclaimable_q
 from masu.external.downloader.ocp.payload_landing.constants import INGRESS_STAGING_BEAT_GRACE
 from masu.external.downloader.ocp.payload_landing.constants import INGRESS_STAGING_LEASE
+from masu.external.downloader.ocp.payload_landing.constants import INGRESS_STAGING_LOCK_GRACE
 from masu.external.downloader.ocp.payload_landing.constants import INGRESS_STAGING_RECONCILE_BATCH
 from masu.external.downloader.ocp.payload_landing.constants import RECONCILE_INGRESS_STAGING_TASK
+from masu.external.downloader.ocp.payload_landing.keys import _pending_marker_key
+from masu.external.downloader.ocp.payload_landing.keys import _receipt_key
+from masu.external.downloader.ocp.payload_landing.listener import enqueue_register_ingress
+from masu.external.downloader.ocp.payload_landing.objects import _s3_key_exists
 from masu.external.downloader.ocp.payload_landing.register import _enqueue_staged_ingress
 from masu.external.downloader.ocp.payload_landing.register import _register_pending_markers
 from masu.prometheus_stats import INGRESS_STAGING_FAILED
@@ -63,6 +69,87 @@ def _fail_exhausted_expired_leases(now):
             )
         )
     stuck.update(state=IngressStagingState.FAILED, last_error=message, claim_token=None)
+
+
+# Stale-lock verdicts: keep a lock whose staged objects may still exist,
+# register a receipt-only lock so its row gains an S3 key, or drop a lock
+# whose request left nothing durable behind.
+_LOCK_KEEP = "keep"
+_LOCK_REGISTER = "register"
+_LOCK_DROP = "drop"
+
+
+def _lock_recovery_action(request_id):
+    """Classify one stale lock by what its upload request left behind.
+
+    A pending marker means staging finished and only the row update was lost:
+    the lock must stay because registration fills in its S3 key, and deleting
+    it would reopen the assembly key while the tar is already accepted. A
+    receipt without a marker means the request died between those writes: the
+    lock is queued for registration instead of being kept forever, because a
+    keyless row is never claimable and would block the assembly until nothing
+    frees it. An S3 read failure also keeps the lock; the next beat re-checks.
+    """
+    try:
+        if _s3_key_exists(request_id, _pending_marker_key(request_id), {}):
+            return _LOCK_KEEP
+        if _s3_key_exists(request_id, _receipt_key(request_id), {}):
+            return _LOCK_REGISTER
+    except KafkaMsgHandlerError as error:
+        LOG.warning(
+            log_json(
+                request_id,
+                msg="stale ingress staging lock check failed; keeping the lock",
+                error=type(error).__name__,
+            )
+        )
+        return _LOCK_KEEP
+    return _LOCK_DROP
+
+
+def _delete_stale_locks(now):
+    """Remove lock rows from upload requests that died before staging finished.
+
+    A pending row without an S3 key only exists between the upload view's lock
+    insert and the row update that records the staged tar. Past the lock
+    grace the request is gone, and keeping the row would block uploads of the
+    same assembly with a conflict forever. Locks whose pending marker or
+    receipt still exists are kept for marker registration instead, so an
+    accepted upload is never orphaned while its objects are durable; a
+    receipt-only lock is queued for that registration so its row is filled in
+    rather than waiting forever.
+    """
+    cutoff = now - INGRESS_STAGING_LOCK_GRACE
+    # Oldest first, bounded to one reconcile batch so a storage outage cannot
+    # grow this loop without limit. Retained locks drain through registration
+    # once storage recovers, so oldest-first does not starve the batch.
+    locks = (
+        IngressStagingPayload.objects.filter(
+            state=IngressStagingState.PENDING, s3_key__isnull=True, stored_at__lte=cutoff
+        )
+        .order_by("stored_at")
+        .values("request_id", "org_id", "account")[:INGRESS_STAGING_RECONCILE_BATCH]
+    )
+    dead = []
+    for lock in locks:
+        request_id = lock["request_id"]
+        action = _lock_recovery_action(request_id)
+        if action == _LOCK_KEEP:
+            continue
+        if action == _LOCK_REGISTER:
+            # The request died between the receipt and marker writes. Register
+            # from the receipt so the lock gains its S3 key and becomes
+            # claimable instead of blocking the assembly key forever.
+            enqueue_register_ingress(request_id, {"org_id": lock["org_id"], "account": lock["account"]})
+            continue
+        dead.append(request_id)
+    if not dead:
+        return
+    deleted, _ = IngressStagingPayload.objects.filter(
+        request_id__in=dead, state=IngressStagingState.PENDING, s3_key__isnull=True
+    ).delete()
+    if deleted:
+        LOG.info(log_json(msg="removed stale ingress staging locks", count=deleted))
 
 
 def _claimable_rows(now):
@@ -122,6 +209,9 @@ def reconcile_ingress_staging():
     _publish_ingress_staging_gauges(now)
     _register_pending_markers(now)
     _fail_exhausted_expired_leases(now)
+    # Stale-lock cleanup runs after registration so a lock whose marker was
+    # just registered has its S3 key filled before the grace check.
+    _delete_stale_locks(now)
     rows = _claimable_rows(now)
     LOG.info(log_json(msg="reconciling staged ingress payloads", count=len(rows)))
     for row in rows:

@@ -7545,7 +7545,7 @@
                         }
                     },
                     "202": {
-                        "description": "Report and pending marker are durably staged for asynchronous processing.",
+                        "description": "Report and pending marker are durably staged for asynchronous processing, or the same assembly ID was already processed and no second copy is staged.",
                         "headers": {
                             "x-rh-insights-request-id": {
                                 "schema": {
@@ -7568,7 +7568,7 @@
                         "description": "Missing or invalid gateway identity or bearer token."
                     },
                     "409": {
-                        "description": "No ready source for this reporting cluster in the authenticated organization."
+                        "description": "No ready source for this reporting cluster in the authenticated organization, or a report with the same assembly ID is still being processed."
                     },
                     "411": {
                         "description": "Content-Length is required."

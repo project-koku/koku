@@ -16,6 +16,13 @@ INGRESS_STAGING_LEASE = timedelta(hours=2)
 # window ends so a backed-up OCP queue does not look like a dead worker.
 INGRESS_STAGING_HANDOFF_LEASE = timedelta(hours=24)
 INGRESS_STAGING_BEAT_GRACE = timedelta(minutes=1)
+# A pending row without an S3 key is the in-flight lock the upload view writes
+# before staging. Past this grace the reconciler reclaims a lock whose request
+# left no marker and no receipt, so the assembly key re-opens. This is a
+# reclamation threshold, not proof the request died: a live upload can lose
+# its lock to cleanup while still writing its tar, and the lost s3_key update
+# is accepted because the durable marker lets the beat recreate the row.
+INGRESS_STAGING_LOCK_GRACE = timedelta(minutes=10)
 INGRESS_STAGING_RETENTION = timedelta(days=7)
 INGRESS_STAGING_RECONCILE_BATCH = 100
 # Hourly expire task loops in batches of 100 until the backlog is gone or this
