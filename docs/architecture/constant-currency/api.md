@@ -94,6 +94,8 @@ codes remain in the list so they can be disabled.
   "enabled": true,
   "has_dynamic_rate": true,
   "active_rate_type": "static",
+  "is_disableable": false,
+  "is_enableable": true,
   "static_rates": [
     {
       "uuid": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
@@ -128,6 +130,8 @@ that would always equal `target_currency`.
 | `enabled` | Currency is enabled for the tenant |
 | `has_dynamic_rate` | A dynamic (market) rate exists for this currency code |
 | `active_rate_type` | Rate in force **this UTC month**: `static`, `dynamic`, or `none` |
+| `is_disableable` | Currency can be disabled. Always `true` when disabled. When enabled, `false` if it is the sole enabled currency or is referenced by a cost model, price list, cloud billing data, or the system/account default |
+| `is_enableable` | `POST /settings/currency/enabled/{code}/` would succeed. `false` for withdrawn or denylisted codes even if they remain enabled in the catalog. `true` for active codes that are already enabled, when dynamic FX is available, or when [`currency_conversion_ready()`](../../../koku/api/currency/utils.py) finds bidirectional coverage to every required target across the retained window through next month. Coverage may come from stored monthly rates of any type (including leftover dynamic months) or from static windows — the same mixed-source rule POST uses. Do **not** infer this from `static_rates` being non-empty |
 | `static_rates` | Static rates where this currency is the **base**. Expired rates remain in the list. |
 
 `active_rate_type` is computed (not stored):
@@ -197,17 +201,19 @@ Enable a **current tender** ISO 4217 currency for the tenant (not in
 
 **Success:** `200` with empty body.
 
-**When `CURRENCY_URL` is not configured:** enablement requires direct
-conversion coverage from `{code}` to the system default currency and account
-display currency across the retained reporting window through the **next
-month**. Coverage may come from stored monthly rates and/or month-aligned
-static exchange-rate windows. Otherwise `400`:
+**When `CURRENCY_URL` is not configured:** enablement requires **bidirectional**
+direct conversion coverage between `{code}` and the system default currency
+(and account display currency, when different) across the retained reporting
+window through the **next month** — both `{code} → target` and
+`target → {code}`. Coverage may come from stored monthly rates and/or
+month-aligned static exchange-rate windows. Static rates are directional and
+do not auto-create a reverse pair. Otherwise `400`:
 
 ```json
 {
   "errors": [
     {
-      "detail": "Cannot enable EUR without static exchange rates from EUR to USD across the retained reporting window through the next month. Create static rates via /settings/currency/static-rates/ then retry.",
+      "detail": "Cannot enable EUR without static exchange rates from EUR to USD and from USD to EUR across the retained reporting window through the next month. Create static rates via /settings/currency/static-rates/ then retry.",
       "source": "currency",
       "status": 400
     }
@@ -378,11 +384,12 @@ currency also require offline conversion readiness:
 - cost model create/update
 - price list create/update
 
-Those validations use the same target set as currency enablement (system
-default currency plus account display currency) and the same coverage horizon:
-the retained reporting window through the next month. Validation errors direct
-administrators to create static exchange rates via
-`/settings/currency/static-rates/` or configure dynamic FX.
+Those validations use the same bidirectional readiness rule as currency
+enablement (system default currency plus account display currency, both
+directions) and the same coverage horizon: the retained reporting window
+through the next month. Validation errors direct administrators to create
+static exchange rates via `/settings/currency/static-rates/` or configure
+dynamic FX.
 
 ---
 

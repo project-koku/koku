@@ -446,6 +446,168 @@ class AdminSourcesSerializerOnPremTest(IamTestCase):
         mock_create_provider.assert_not_called()
         mock_create_provider_delay.assert_called_once_with(instance.source_id)
 
+    def _onprem_ocp_create(self, name, cluster_id=None):
+        """Create an OCP source through the serializer the way the on-prem API does."""
+        source_data = {"name": name, "source_type_id": "1"}  # OCP
+        if cluster_id is not None:
+            source_data["source_ref"] = cluster_id
+        return AdminSourcesSerializer(data=source_data, context=self.context)
+
+    @override_settings(ONPREM=True)
+    def test_create_requires_cluster_id_when_onprem(self):
+        """On-prem OCP create without source_ref fails in the API, not later in the worker."""
+        serializer = self._onprem_ocp_create("onprem-ocp-no-ref")
+        with self.assertRaises(ValidationError) as ctx:
+            serializer.is_valid(raise_exception=True)
+        self.assertIn("source_ref", str(ctx.exception.detail))
+        self.assertFalse(Sources.objects.filter(name="onprem-ocp-no-ref").exists())
+
+    @override_settings(ONPREM=True)
+    @patch("sources.tasks.create_provider.delay")
+    def test_create_rejects_duplicate_cluster_id_when_onprem(self, _mock_delay):
+        """A second on-prem OCP source for the same cluster in the org is rejected up front."""
+        first = self._onprem_ocp_create("onprem-ocp-first", "onprem-dup-cluster")
+        self.assertTrue(first.is_valid(raise_exception=True))
+        first.save()
+
+        second = self._onprem_ocp_create("onprem-ocp-second", "onprem-dup-cluster")
+        with self.assertRaises(ValidationError) as ctx:
+            second.is_valid(raise_exception=True)
+        self.assertIn("source.duplicate", str(ctx.exception.detail))
+        self.assertFalse(Sources.objects.filter(name="onprem-ocp-second").exists())
+
+    @override_settings(ONPREM=True)
+    def test_create_allows_same_cluster_id_in_another_org_when_onprem(self):
+        """The duplicate check is scoped to the requesting org."""
+        customer = self._create_customer_data()
+        Sources(
+            source_id=9501,
+            auth_header={},
+            account_id=customer.get("account_id"),
+            org_id="some_other_org",
+            offset=9501,
+            source_type=Provider.PROVIDER_OCP,
+            name="other-org-ocp",
+            authentication={"credentials": {"cluster_id": "shared-cluster-id"}},
+        ).save()
+        serializer = self._onprem_ocp_create("onprem-ocp-other-org", "shared-cluster-id")
+        self.assertTrue(serializer.is_valid(raise_exception=True))
+
+    @override_settings(ONPREM=False)
+    def test_create_duplicate_cluster_id_not_checked_on_saas(self):
+        """SaaS keeps its existing behaviour: the provider layer reports duplicates."""
+        serializer = self._onprem_ocp_create("saas-ocp-first", "saas-dup-cluster")
+        self.assertTrue(serializer.is_valid(raise_exception=True))
+        org_id = serializer.validated_data["org_id"]
+        Sources(
+            source_id=9502,
+            auth_header={},
+            org_id=org_id,
+            offset=9502,
+            source_type=Provider.PROVIDER_OCP,
+            name="saas-existing-ocp",
+            authentication={"credentials": {"cluster_id": "saas-dup-cluster"}},
+        ).save()
+        again = self._onprem_ocp_create("saas-ocp-second", "saas-dup-cluster")
+        self.assertTrue(again.is_valid(raise_exception=True))
+
+    def _ocp_source(self, source_id, name, cluster_id):
+        """Save an OCP Source in the test customer's org with the given cluster_id."""
+        customer = self._create_customer_data()
+        source = Sources(
+            source_id=source_id,
+            auth_header={},
+            account_id=customer.get("account_id"),
+            org_id=customer.get("org_id"),
+            offset=source_id,
+            source_type=Provider.PROVIDER_OCP,
+            name=name,
+            authentication={"credentials": {"cluster_id": cluster_id}},
+        )
+        source.save()
+        return source
+
+    @override_settings(ONPREM=True)
+    def test_create_rejects_malformed_authentication_when_onprem(self):
+        """A non-object authentication or credentials is a 400, not a server error.
+
+        A top-level null is already refused by the field; the others reached the
+        cluster_id lookup and raised AttributeError (500).
+        """
+        cases = [
+            (None, "may not be null"),
+            ([], "source_ref"),
+            ("text", "source_ref"),
+            ({"credentials": None}, "source_ref"),
+            ({"credentials": []}, "source_ref"),
+        ]
+        for index, (authentication, message) in enumerate(cases):
+            with self.subTest(authentication=authentication):
+                name = f"onprem-ocp-malformed-{index}"
+                source_data = {"name": name, "source_type_id": "1", "authentication": authentication}
+                serializer = AdminSourcesSerializer(data=source_data, context=self.context)
+                with self.assertRaises(ValidationError) as ctx:
+                    serializer.is_valid(raise_exception=True)
+                self.assertIn(message, str(ctx.exception.detail))
+                self.assertFalse(Sources.objects.filter(name=name).exists())
+
+    def test_source_ref_with_malformed_authentication_is_rejected(self):
+        """source_ref next to a non-object authentication or credentials is a 400 in both modes."""
+        cases = [
+            (None, "may not be null"),
+            ([], "authentication must be an object"),
+            ({"credentials": None}, "credentials must be an object"),
+            ({"credentials": "text"}, "credentials must be an object"),
+        ]
+        for onprem in (True, False):
+            for index, (authentication, message) in enumerate(cases):
+                with self.subTest(onprem=onprem, authentication=authentication), override_settings(ONPREM=onprem):
+                    name = f"ocp-ref-malformed-{onprem}-{index}"
+                    source_data = {
+                        "name": name,
+                        "source_type_id": "1",
+                        "source_ref": "malformed-cluster",
+                        "authentication": authentication,
+                    }
+                    serializer = AdminSourcesSerializer(data=source_data, context=self.context)
+                    with self.assertRaises(ValidationError) as ctx:
+                        serializer.is_valid(raise_exception=True)
+                    self.assertIn(message, str(ctx.exception.detail))
+                    self.assertFalse(Sources.objects.filter(name=name).exists())
+
+    @override_settings(ONPREM=True)
+    def test_update_rejects_moving_cluster_id_onto_duplicate_when_onprem(self):
+        """PATCHing source_ref onto a cluster_id another Source in the org uses is rejected."""
+        self._ocp_source(9601, "onprem-ocp-a", "cluster-a")
+        other = self._ocp_source(9602, "onprem-ocp-b", "cluster-b")
+        serializer = AdminSourcesSerializer(
+            other, data={"source_ref": "cluster-a"}, partial=True, context=self.context
+        )
+        with self.assertRaises(ValidationError) as ctx:
+            serializer.is_valid(raise_exception=True)
+        self.assertIn("source.duplicate", str(ctx.exception.detail))
+        other.refresh_from_db()
+        self.assertEqual(other.authentication["credentials"]["cluster_id"], "cluster-b")
+
+    @override_settings(ONPREM=True)
+    def test_update_keeping_or_omitting_cluster_id_is_allowed_when_onprem(self):
+        """An update that keeps the cluster_id, or does not touch it, does not conflict with itself."""
+        source = self._ocp_source(9603, "onprem-ocp-c", "cluster-c")
+        for data in ({"source_ref": "cluster-c"}, {"name": "onprem-ocp-c-renamed"}, {"source_ref": "cluster-new"}):
+            with self.subTest(data=data):
+                serializer = AdminSourcesSerializer(source, data=data, partial=True, context=self.context)
+                self.assertTrue(serializer.is_valid(raise_exception=True))
+
+    @override_settings(ONPREM=False)
+    def test_update_cluster_id_not_checked_on_saas(self):
+        """SaaS keeps its existing behaviour on update: the provider layer reports duplicates."""
+        self._ocp_source(9604, "saas-ocp-a", "saas-cluster-a")
+        other = self._ocp_source(9605, "saas-ocp-b", "saas-cluster-b")
+        serializer = AdminSourcesSerializer(
+            other, data={"source_ref": "saas-cluster-a"}, partial=True, context=self.context
+        )
+        self.assertTrue(serializer.is_valid(raise_exception=True))
+
     @override_settings(ONPREM=True)
     def test_update_rejects_aws_source_type_id_when_onprem(self):
         """PATCH with source_type_id for amazon is rejected on an OCP source when ONPREM."""

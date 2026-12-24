@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 import logging
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
@@ -117,9 +118,74 @@ def required_targets_for_enablement():
     return targets
 
 
-def currency_conversion_ready(code):
-    """True when enabling ``code`` can succeed without dynamic market rates."""
+@dataclass(frozen=True)
+class EnablementCoverage:
+    """Shared offline-enablement inputs for one catalog GET."""
+
+    fx_available: bool
+    targets: frozenset
+    retention_start: date
+    end_month: date
+    covered: frozenset
+
+
+def build_enablement_coverage(codes):
+    """Load enablement targets, horizon, and bulk conversion coverage once per request."""
+    fx_available = dynamic_fx_available()
+    targets = frozenset(required_targets_for_enablement())
+    retention_start = to_date(materialized_view_month_start(schema_name=getattr(connection, "schema_name", None)))
+    end_month = _conversion_horizon_end()
+    if fx_available:
+        return EnablementCoverage(True, targets, retention_start, end_month, frozenset())
+    from cost_models.monthly_exchange_rate_utils import prefetch_conversion_months
+
+    covered = prefetch_conversion_months(codes, targets, retention_start, end_month)
+    return EnablementCoverage(False, targets, retention_start, end_month, frozenset(covered))
+
+
+def _offline_pair_ready(base, target, start_month, end_month, covered):
+    """True when every month in range has a prefetched conversion path."""
+    month = to_date(start_month).replace(day=1)
+    end = to_date(end_month).replace(day=1)
+    if month > end:
+        return False
+    while month <= end:
+        if (base, target, month) not in covered:
+            return False
+        month += relativedelta(months=1)
+    return True
+
+
+def _currency_conversion_ready_from_coverage(code, coverage):
+    """Evaluate enablement from a prefetched ``EnablementCoverage``."""
+    if coverage.fx_available:
+        return True
+    for target in coverage.targets:
+        if target == code:
+            continue
+        if not _offline_pair_ready(code, target, coverage.retention_start, coverage.end_month, coverage.covered):
+            return False
+        if not _offline_pair_ready(target, code, coverage.retention_start, coverage.end_month, coverage.covered):
+            return False
+    return True
+
+
+def currency_conversion_ready(code, coverage=None):
+    """True when enabling ``code`` can succeed without dynamic market rates.
+
+    Offline readiness requires *bidirectional* coverage with each required
+    target: ``code → target`` (costs denominated in the new currency can render
+    in the system/display currency) and ``target → code`` (existing costs in the
+    system/display currency can render when the new currency is selected).
+    Static rates are directional and do not auto-create a reverse pair.
+
+    Pass ``coverage`` from ``build_enablement_coverage`` on catalog GET so the
+    per-code loop does not repeat UserSettings, retention, and exists() reads.
+    POST still calls this with no coverage (one code).
+    """
     code = code.upper()
+    if coverage is not None:
+        return _currency_conversion_ready_from_coverage(code, coverage)
     if dynamic_fx_available():
         return True
     retention_start = to_date(materialized_view_month_start(schema_name=getattr(connection, "schema_name", None)))
@@ -128,6 +194,8 @@ def currency_conversion_ready(code):
         if target == code:
             continue
         if not conversion_coverage(code, target, retention_start, end_month):
+            return False
+        if not conversion_coverage(target, code, retention_start, end_month):
             return False
     return True
 
@@ -139,7 +207,8 @@ def enablement_blocked_detail(code):
     target_phrase = " and ".join(targets) if targets else KOKU_DEFAULT_CURRENCY
     return (
         f"Cannot enable {code} without static exchange rates from {code} to "
-        f"{target_phrase} {_OFFLINE_STATIC_COVERAGE_PERIOD}. Create static rates via "
+        f"{target_phrase} and from {target_phrase} to {code} "
+        f"{_OFFLINE_STATIC_COVERAGE_PERIOD}. Create static rates via "
         f"/settings/currency/static-rates/ then retry."
     )
 
@@ -151,7 +220,8 @@ def denomination_blocked_detail(code):
     target_phrase = " and ".join(targets) if targets else KOKU_DEFAULT_CURRENCY
     return (
         f"Cannot use {code} without static exchange rates from {code} to "
-        f"{target_phrase} {_OFFLINE_STATIC_COVERAGE_PERIOD}. Create static rates via "
+        f"{target_phrase} and from {target_phrase} to {code} "
+        f"{_OFFLINE_STATIC_COVERAGE_PERIOD}. Create static rates via "
         f"/settings/currency/static-rates/ then retry."
     )
 
