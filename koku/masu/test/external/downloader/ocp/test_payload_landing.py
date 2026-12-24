@@ -576,7 +576,7 @@ class IngressStagingTests(MasuTestCase):
         self.assertEqual(row.payload["b64_identity"], "secret-identity")
         self.assertEqual(row.state, IngressStagingState.PENDING)
 
-    def test_register_leaves_marker_when_row_save_fails(self):
+    def test_register_leaves_marker_when_row_fill_fails(self):
         """Test that a database error on update keeps the pending marker and resets the connection."""
         request_id = "marker-save-db-down"
         s3_key = f"data/ingress_staging/{request_id}.tar.gz"
@@ -587,15 +587,64 @@ class IngressStagingTests(MasuTestCase):
             patch("masu.external.downloader.ocp.payload_landing.register.delete_s3_objects") as mock_delete,
             patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
             patch("masu.external.kafka_msg_handler.close_and_set_db_connection") as mock_reset_db,
-            patch.object(IngressStagingPayload, "save", side_effect=OperationalError("db down")),
+            patch("django.db.models.query.QuerySet.update", side_effect=OperationalError("db down")) as mock_update,
         ):
             register_ingress_staging_marker(request_id)
 
+        mock_update.assert_called_once()
         mock_reset_db.assert_called_once()
         mock_delete.assert_not_called()
         mock_enqueue.assert_not_called()
         row = IngressStagingPayload.objects.get(request_id=request_id)
         self.assertIsNone(row.s3_key)
+
+    def test_register_fill_does_not_reset_claimed_row(self):
+        """Test that filling a placeholder row never overwrites a live claim.
+
+        Two registrars can see the same keyless row. Once one fills it and a
+        worker claims it, the other's write must match nothing instead of
+        saving a stale pending instance over the claim.
+        """
+        request_id = "register-fill-claim"
+        s3_key = f"data/ingress_staging/{request_id}.tar.gz"
+        self._pending_row(request_id, s3_key=None, payload={"request_id": request_id})
+        document = self._marker_document(request_id, s3_key)
+        # The stale instance this registrar read before another registrar
+        # filled the row and a worker claimed it.
+        stale = IngressStagingPayload(
+            request_id=request_id,
+            state=IngressStagingState.PENDING,
+            s3_key=None,
+            payload={"request_id": request_id},
+        )
+
+        def fill_and_claim(*args, **kwargs):
+            IngressStagingPayload.objects.filter(request_id=request_id, s3_key__isnull=True).update(
+                s3_key=s3_key, state=IngressStagingState.PENDING
+            )
+            claim_ingress_staging_row(request_id)
+            return stale, False
+
+        with (
+            patch("masu.external.downloader.ocp.payload_landing.register._read_marker_json", return_value=document),
+            patch.object(IngressStagingPayload.objects, "get_or_create", side_effect=fill_and_claim),
+            patch(
+                "masu.external.downloader.ocp.payload_landing.register.delete_s3_objects",
+                return_value=[{"Key": "deleted"}],
+            ),
+            patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
+        ):
+            register_ingress_staging_marker(request_id)
+
+        row = IngressStagingPayload.objects.get(request_id=request_id)
+        self.assertEqual(row.state, IngressStagingState.PROCESSING)
+        self.assertIsNotNone(row.claim_token)
+        self.assertEqual(row.s3_key, s3_key)
+        mock_enqueue.assert_called_once_with(
+            PROCESS_STAGED_INGRESS_TASK,
+            args=[request_id],
+            queue=get_customer_queue(self.schema, OCPQueue),
+        )
 
     def test_register_does_not_reset_processed_row(self):
         """Test that registering a request that is already processed leaves that row alone."""
@@ -635,6 +684,7 @@ class IngressStagingTests(MasuTestCase):
                 "masu.external.downloader.ocp.payload_landing.register.delete_s3_objects",
                 return_value=[{"Key": "deleted"}],
             ) as mock_delete,
+            patch("masu.external.downloader.ocp.payload_landing.register._s3_key_exists", return_value=False),
             patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
         ):
             register_ingress_staging_marker(request_id)
@@ -651,6 +701,67 @@ class IngressStagingTests(MasuTestCase):
         self.assertIn([s3_key, _receipt_key(request_id)], deleted_keys)
         self.assertIn([_pending_marker_key(request_id)], deleted_keys)
 
+    def test_register_keeps_duplicate_objects_when_enqueue_fails(self):
+        """Test that a broker failure keeps the duplicate's objects and marker.
+
+        The winner is published before this copy's tar and receipt are
+        removed, so a publish that never happened must not delete the only
+        other durable copy of the assembly.
+        """
+        original = self._pending_row("assembly-enqueue-original", assembly_id="assembly-1")
+        request_id = "assembly-enqueue-duplicate"
+        s3_key = f"data/ingress_staging/{request_id}.tar.gz"
+        document = self._marker_document(request_id, s3_key)
+        with (
+            patch("masu.external.downloader.ocp.payload_landing.register._read_marker_json", return_value=document),
+            patch("masu.external.downloader.ocp.payload_landing.register.delete_s3_objects") as mock_delete,
+            patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
+        ):
+            mock_enqueue.side_effect = KombuOperationalError("broker down")
+            register_ingress_staging_marker(request_id)
+
+        self.assertFalse(IngressStagingPayload.objects.filter(request_id=request_id).exists())
+        original.refresh_from_db()
+        self.assertEqual(original.state, IngressStagingState.PENDING)
+        mock_delete.assert_not_called()
+
+    def test_register_keeps_marker_when_duplicate_receipt_survives(self):
+        """Test that a duplicate marker stays until its receipt is confirmed gone.
+
+        A surviving receipt would let a redelivery confirm an upload whose tar
+        was already deleted. The winner is still published; the beat retries
+        the deletion.
+        """
+        original = self._pending_row("assembly-receipt-original", assembly_id="assembly-1")
+        request_id = "assembly-receipt-duplicate"
+        s3_key = f"data/ingress_staging/{request_id}.tar.gz"
+        document = self._marker_document(request_id, s3_key)
+        with (
+            patch("masu.external.downloader.ocp.payload_landing.register._read_marker_json", return_value=document),
+            patch(
+                "masu.external.downloader.ocp.payload_landing.register.delete_s3_objects",
+                return_value=[{"Key": "deleted"}],
+            ) as mock_delete,
+            patch(
+                "masu.external.downloader.ocp.payload_landing.register._s3_key_exists", return_value=True
+            ) as mock_exists,
+            patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
+        ):
+            register_ingress_staging_marker(request_id)
+
+        self.assertFalse(IngressStagingPayload.objects.filter(request_id=request_id).exists())
+        original.refresh_from_db()
+        self.assertEqual(original.state, IngressStagingState.PENDING)
+        deleted_keys = [call.args[1] for call in mock_delete.call_args_list]
+        self.assertIn([s3_key, _receipt_key(request_id)], deleted_keys)
+        self.assertNotIn([_pending_marker_key(request_id)], deleted_keys)
+        mock_exists.assert_called_once_with(request_id, _receipt_key(request_id), {})
+        mock_enqueue.assert_called_once_with(
+            PROCESS_STAGED_INGRESS_TASK,
+            args=[original.request_id],
+            queue=get_customer_queue(self.schema, OCPQueue),
+        )
+
     def test_register_drops_duplicate_assembly_processed(self):
         """Test that a redelivered already-processed assembly confirms without reprocessing."""
         original = self._pending_row(
@@ -664,6 +775,7 @@ class IngressStagingTests(MasuTestCase):
                 "masu.external.downloader.ocp.payload_landing.register.delete_s3_objects",
                 return_value=[{"Key": "deleted"}],
             ) as mock_delete,
+            patch("masu.external.downloader.ocp.payload_landing.register._s3_key_exists", return_value=False),
             patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
         ):
             register_ingress_staging_marker(request_id)
@@ -700,6 +812,44 @@ class IngressStagingTests(MasuTestCase):
         mock_delete.assert_not_called()
         mock_enqueue.assert_not_called()
 
+    def test_register_batch_continues_past_keyless_winner(self):
+        """Test that one in-flight assembly lock does not halt the marker batch.
+
+        The duplicate marker sorts before the lock's own marker. Registration
+        leaves the duplicate's marker for a later beat and still reaches the
+        lock's marker, so the lock gains its S3 key and stops blocking the
+        assembly instead of stalling every marker behind it on each beat.
+        """
+        lock = self._pending_row("batch-keyless-lock", s3_key=None, assembly_id="assembly-1")
+        duplicate_id = "batch-keyless-duplicate"
+        lock_document = self._marker_document(lock.request_id, f"data/ingress_staging/{lock.request_id}.tar.gz")
+        duplicate_document = self._marker_document(duplicate_id, f"data/ingress_staging/{duplicate_id}.tar.gz")
+        duplicate_key = _pending_marker_key(duplicate_id)
+        lock_key = _pending_marker_key(lock.request_id)
+        self.list_markers.return_value = ([duplicate_key, lock_key], timezone.now())
+
+        def read_marker(key):
+            return {duplicate_key: duplicate_document, lock_key: lock_document}[key]
+
+        with (
+            patch("masu.external.downloader.ocp.payload_landing.register._read_marker_json", side_effect=read_marker),
+            patch("masu.external.downloader.ocp.payload_landing.register.delete_s3_objects") as mock_delete,
+            patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
+        ):
+            reconcile_ingress_staging()
+
+        lock.refresh_from_db()
+        self.assertEqual(lock.s3_key, lock_document["s3_key"])
+        self.assertFalse(IngressStagingPayload.objects.filter(request_id=duplicate_id).exists())
+        deleted_keys = [call.args[1] for call in mock_delete.call_args_list]
+        self.assertNotIn([duplicate_key], deleted_keys)
+        self.assertIn([lock_key], deleted_keys)
+        mock_enqueue.assert_called_once_with(
+            PROCESS_STAGED_INGRESS_TASK,
+            args=[lock.request_id],
+            queue=get_customer_queue(self.schema, OCPQueue),
+        )
+
     def test_register_resolves_assembly_uniqueness_race(self):
         """Test that an insert losing the assembly race takes the duplicate path.
 
@@ -725,6 +875,7 @@ class IngressStagingTests(MasuTestCase):
                 "masu.external.downloader.ocp.payload_landing.register.delete_s3_objects",
                 return_value=[{"Key": "deleted"}],
             ) as mock_delete,
+            patch("masu.external.downloader.ocp.payload_landing.register._s3_key_exists", return_value=False),
             patch("masu.external.downloader.ocp.payload_landing.register.celery_app.send_task") as mock_enqueue,
         ):
             register_ingress_staging_marker(request_id)

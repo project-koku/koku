@@ -15,6 +15,7 @@ from api.utils import DateHelper
 from common.queues import get_customer_queue
 from common.queues import OCPQueue
 from koku import celery_app
+from masu.external.downloader.ocp.exceptions import AssemblyInFlight
 from masu.external.downloader.ocp.exceptions import KafkaMsgHandlerError
 from masu.external.downloader.ocp.payload_landing.constants import _DB_ERRORS
 from masu.external.downloader.ocp.payload_landing.constants import INGRESS_STAGING_REGISTER_LIMIT
@@ -24,6 +25,7 @@ from masu.external.downloader.ocp.payload_landing.keys import _pending_marker_ke
 from masu.external.downloader.ocp.payload_landing.keys import _receipt_key
 from masu.external.downloader.ocp.payload_landing.objects import _list_pending_markers
 from masu.external.downloader.ocp.payload_landing.objects import _read_marker_json
+from masu.external.downloader.ocp.payload_landing.objects import _s3_key_exists
 from masu.prometheus_stats import INGRESS_STAGING_PENDING_MARKER_OLDEST_AGE
 from masu.prometheus_stats import INGRESS_STAGING_PENDING_MARKERS
 from masu.util.aws.common import delete_s3_objects
@@ -114,12 +116,12 @@ def _require_durable_winner(row):
 
     A keyless row is the in-flight lock an upload wrote before staging, not
     durable evidence: its request can still fail staging and delete the lock,
-    leaving neither copy. Raise KafkaMsgHandlerError so the marker stays and
-    the beat retries once the lock stages its tar or stale-lock cleanup frees
-    the assembly key.
+    leaving neither copy. Raise AssemblyInFlight so the marker stays and the
+    beat retries once the lock stages its tar or stale-lock cleanup frees the
+    assembly key, without halting the rest of the marker batch.
     """
     if row.s3_key is None:
-        raise KafkaMsgHandlerError("Another copy of this assembly is in flight.")
+        raise AssemblyInFlight("Another copy of this assembly is in flight.")
 
 
 def _resolve_insert_integrity_error(request_id, defaults, cluster_id, assembly_id):
@@ -141,16 +143,21 @@ def _resolve_insert_integrity_error(request_id, defaults, cluster_id, assembly_i
         return existing, True
 
 
-def _fill_staging_row(row, defaults):
-    """Fill in a placeholder row that has no S3 key yet."""
-    for field, field_value in defaults.items():
-        setattr(row, field, field_value)
+def _fill_staging_row(request_id, defaults):
+    """Fill in a placeholder row that has no S3 key yet.
+
+    The update matches only rows that still lack an S3 key, so it can never
+    overwrite a row another registrar already filled or a worker already
+    claimed: a stale pending instance never resets a live claim.
+    """
     try:
-        row.save()
+        IngressStagingPayload.objects.filter(request_id=request_id, s3_key__isnull=True).update(**defaults)
+        return IngressStagingPayload.objects.get(request_id=request_id)
+    except IngressStagingPayload.DoesNotExist as error:
+        raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
     except _DB_ERRORS as error:
         _reset_listener_db_connection()
         raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
-    return row
 
 
 def _save_staging_row(request_id, value, s3_key, cluster_id, assembly_id, now):
@@ -179,7 +186,7 @@ def _save_staging_row(request_id, value, s3_key, cluster_id, assembly_id, now):
         raise KafkaMsgHandlerError("Unable to store ingress staging row.") from error
     if duplicate or created or row.s3_key:
         return row, duplicate
-    return _fill_staging_row(row, defaults), False
+    return _fill_staging_row(request_id, defaults), False
 
 
 def _payload_for_marker(document):
@@ -193,24 +200,50 @@ def _payload_for_marker(document):
 
 
 def _delete_duplicate_objects(request_id, s3_key):
-    """Drop the tar and receipt of a copy another request ID already covers."""
+    """Drop the tar and receipt of a copy another request ID already covers.
+
+    Returns True only once the receipt is confirmed gone. A surviving tar is
+    merely an unreferenced object, but a surviving receipt would let a
+    redelivery confirm an upload whose tar no longer exists. False leaves the
+    pending marker so the beat retries the deletion.
+    """
     keys = [key for key in (s3_key, _receipt_key(request_id)) if key]
-    if keys:
-        deleted = delete_s3_objects(request_id, keys, {})
-        if not deleted:
-            LOG.warning(log_json(request_id, msg="ingress staging duplicate objects left in place", count=len(keys)))
+    if not keys:
+        return True
+    deleted = delete_s3_objects(request_id, keys, {})
+    if not deleted:
+        LOG.warning(log_json(request_id, msg="ingress staging duplicate objects left in place", count=len(keys)))
+        return False
+    try:
+        receipt_remains = _s3_key_exists(request_id, _receipt_key(request_id), {})
+    except KafkaMsgHandlerError as error:
+        LOG.warning(
+            log_json(
+                request_id,
+                msg="ingress staging duplicate receipt check failed; marker left for retry",
+                error=type(error).__name__,
+            )
+        )
+        return False
+    if receipt_remains:
+        LOG.warning(log_json(request_id, msg="ingress staging duplicate receipt survived deletion"))
+        return False
+    return True
 
 
 def _register_staging_document(document, pending_key):
     """Upsert the staging row, enqueue extract, then delete the pending marker.
 
-    Returns False when Postgres rejects the upsert or Celery enqueue fails. The
-    marker stays so the next beat can retry. A row that already has an
-    ``s3_key`` is not reset. Extract is not enqueued when the row is already
-    processed. When a different request ID already staged the same assembly,
-    that row wins once its tar is durable, this copy's objects are deleted,
-    and extract is enqueued for the winning row only. A keyless winner leaves
-    the marker for the beat to retry.
+    Returns False when Postgres rejects the upsert, Celery enqueue fails, or a
+    dropped duplicate's objects could not be confirmed removed. The marker
+    stays so the next beat can retry. A row that already has an ``s3_key`` is
+    not reset. Extract is not enqueued when the row is already processed. When
+    a different request ID already staged the same assembly, that row wins
+    once its tar is durable: the winner is published before this copy's
+    objects are removed, so a broker failure never deletes the only remaining
+    durable copy, and the marker is removed only after the receipt is
+    confirmed gone. A keyless winner leaves the marker for the beat to retry
+    without halting the rest of the marker batch.
     """
     request_id = document.get("request_id")
     s3_key = document.get("s3_key")
@@ -228,6 +261,15 @@ def _register_staging_document(document, pending_key):
             document.get("assembly_id"),
             now,
         )
+    except AssemblyInFlight:
+        LOG.info(
+            log_json(
+                request_id,
+                msg="ingress staging assembly already in flight; marker left for retry",
+                s3_key=pending_key,
+            )
+        )
+        return True
     except (KafkaMsgHandlerError, *_DB_ERRORS) as error:
         cause = error.__cause__ if isinstance(error, KafkaMsgHandlerError) else error
         LOG.warning(
@@ -250,8 +292,9 @@ def _register_staging_document(document, pending_key):
                 s3_key=s3_key,
             )
         )
-        _delete_duplicate_objects(request_id, s3_key)
     if row.state != IngressStagingState.PROCESSED and not _enqueue_staged_ingress(row.request_id, context):
+        return False
+    if duplicate and not _delete_duplicate_objects(request_id, s3_key):
         return False
     if pending_key:
         deleted = delete_s3_objects(request_id, [pending_key], {})
