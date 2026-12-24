@@ -15,6 +15,9 @@ from api.metrics.views import CostModelMetricMapJSONException
 from api.provider.models import Provider
 from api.report.serializers import BaseSerializer
 from api.utils import get_currency
+from cost_models.catalog_serializer import CatalogItemRateInputSerializer
+from cost_models.catalog_serializer import serialize_catalog_item_rate
+from cost_models.models import CatalogItemRate
 from cost_models.models import PriceList
 from cost_models.price_list_manager import PriceListException
 from cost_models.price_list_manager import PriceListManager
@@ -40,6 +43,7 @@ class PriceListSerializer(BaseSerializer):
     enabled = serializers.BooleanField(required=False)
     version = serializers.IntegerField(read_only=True)
     rates = RateSerializer(many=True, required=False)
+    catalog_item_rates = CatalogItemRateInputSerializer(many=True, required=False, write_only=True)
     created_timestamp = serializers.DateTimeField(read_only=True)
     updated_timestamp = serializers.DateTimeField(read_only=True)
 
@@ -177,4 +181,14 @@ class PriceListSerializer(BaseSerializer):
             {"uuid": str(m.cost_model.uuid), "name": m.cost_model.name, "priority": m.priority}
             for m in instance.cost_model_maps.all()
         ]
+        cir_qs = (
+            CatalogItemRate.objects.filter(
+                price_list=instance,
+                catalog_item__deleted_at__isnull=True,
+                catalog_item__catalog__deleted_at__isnull=True,
+            )
+            .select_related("catalog_item", "catalog_item__catalog")
+            .order_by("catalog_item__catalog__name", "catalog_item__name")
+        )
+        rep["catalog_item_rates"] = [serialize_catalog_item_rate(r) for r in cir_qs]
         return rep

@@ -1493,6 +1493,23 @@ AND (month = {{month_no_zero}} OR month = {{month}})
         LOG.info(log_json(msg="populating rates_to_usage (single-pass)", context=sql_params))
         self._prepare_and_execute_raw_sql_query("rates_to_usage", sql, sql_params, operation="INSERT")
 
+    def populate_catalog_sku_rates_to_usage(
+        self, start_date, end_date, provider_uuid, report_period_id, cost_model_id
+    ):
+        """Apply rhcm_sku catalog SKU rates and suppress classic RTU rows on matched resources."""
+        params = dict(
+            start_date=start_date,
+            end_date=end_date,
+            schema=self.schema,
+            source_uuid=provider_uuid,
+            report_period_id=report_period_id,
+            cost_model_id=cost_model_id,
+        )
+        template_path = "sql/openshift/cost_model/usage_rates/insert_catalog_sku_rates_to_usage.sql"
+        self._prepare_and_execute_raw_sql_query(
+            "rates_to_usage", pkgutil.get_data("masu.database", template_path).decode("utf-8"), params, "INSERT"
+        )
+
     def populate_markup_rates_to_usage(self, start_date, end_date, source_uuid, cluster_id, cost_model_id):
         """Write markup costs as RatesToUsage rows with metric_type='markup'.
 

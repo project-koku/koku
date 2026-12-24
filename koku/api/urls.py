@@ -11,6 +11,7 @@ from django.views.decorators.cache import cache_page
 from rest_framework.routers import DefaultRouter
 
 from api.common.deprecate_view import SunsetView
+from api.report.catalog.view import CatalogCostReportView
 from api.settings.currency_views import CurrencySettingsView
 from api.settings.currency_views import EnabledCurrencyView
 from api.views import AccountSettings
@@ -195,6 +196,11 @@ def get_shared_urlpatterns():
             "reports/events/usage/",
             _cache_view(EventsUsageView.as_view(), EVENTS_CACHE_PREFIX),
             name="reports-events-usage",
+        ),
+        path(
+            "reports/catalog/costs/",
+            CatalogCostReportView.as_view(),
+            name="reports-catalog-costs",
         ),
         path(
             "reports/openshift/resources/virtual-machines/",

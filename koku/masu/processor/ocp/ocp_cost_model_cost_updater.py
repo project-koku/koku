@@ -1082,10 +1082,43 @@ class OCPCostModelCostUpdater(OCPCloudUpdaterBase, PartitionHandlerMixin):
             self._update_vm_usage_costs(start_date, end_date, use_rtu=rtu_enabled)
 
             if rtu_enabled:
-                # Monthly/tag/VM costs above wrote to rates_to_usage; rebuild the
+                self._update_catalog_sku_rates_to_usage(start_date, end_date)
+                # Monthly/tag/VM/catalog costs above wrote to rates_to_usage; rebuild the
                 # daily summary cost-model rows from those RTU rows.
                 self._aggregate_rates_to_daily_summary(start_date, end_date)
 
             self._update_markup_cost(start_date, end_date, use_rtu=rtu_enabled)
 
         self.distribute_costs_and_update_ui_summary(summary_range, use_rtu=rtu_enabled)
+
+    def _update_catalog_sku_rates_to_usage(self, start_date, end_date):
+        """Apply rhcm_sku catalog SKU rates and suppress classic rates on matched OCP resources."""
+        if not self._cost_model_id:
+            return
+        from cost_models.models import CatalogItemRate
+        from cost_models.price_list_manager import PriceListManager
+
+        with schema_context(self._schema):
+            effective_pl = PriceListManager.get_effective_price_list(self._cost_model_id, start_date)
+            if not effective_pl:
+                return
+            has_sku_rates = CatalogItemRate.objects.filter(
+                price_list=effective_pl,
+                catalog_item__deleted_at__isnull=True,
+                catalog_item__catalog__enabled=True,
+                catalog_item__catalog__deleted_at__isnull=True,
+            ).exists()
+            if not has_sku_rates:
+                return
+
+        with OCPReportDBAccessor(self._schema) as report_accessor:
+            report_period = report_accessor.report_periods_for_provider_uuid(self._provider_uuid, start_date)
+            if not report_period:
+                return
+            report_accessor.populate_catalog_sku_rates_to_usage(
+                start_date,
+                end_date,
+                self._provider_uuid,
+                report_period.id,
+                self._cost_model_id,
+            )

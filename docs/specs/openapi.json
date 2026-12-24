@@ -8195,6 +8195,355 @@
                     }
                 }
             }
+        },
+        "/catalogs/": {
+            "get": {
+                "summary": "List service catalogs",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Paginated list of active service catalogs"
+                    }
+                }
+            },
+            "post": {
+                "summary": "Create a manual service catalog",
+                "tags": [
+                    "Catalogs"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/Catalog"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Created service catalog"
+                    }
+                }
+            }
+        },
+        "/catalogs/{catalog_uuid}/": {
+            "parameters": [
+                {
+                    "name": "catalog_uuid",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                }
+            ],
+            "get": {
+                "summary": "Retrieve a service catalog with its active items",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Catalog detail"
+                    }
+                }
+            },
+            "put": {
+                "summary": "Update a service catalog",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Updated catalog"
+                    }
+                }
+            },
+            "patch": {
+                "summary": "Partially update a service catalog (OSAC catalogs allow enabled toggle only)",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Updated catalog"
+                    }
+                }
+            },
+            "delete": {
+                "summary": "Soft-delete a manual catalog and explicitly delete its SKU rates from price lists",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Deleted"
+                    }
+                }
+            }
+        },
+        "/catalogs/{catalog_uuid}/affected-price-lists/": {
+            "parameters": [
+                {
+                    "name": "catalog_uuid",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                }
+            ],
+            "get": {
+                "summary": "Preview price lists affected by deleting this catalog",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Affected price lists"
+                    }
+                }
+            }
+        },
+        "/catalogs/{catalog_uuid}/items/": {
+            "parameters": [
+                {
+                    "name": "catalog_uuid",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                }
+            ],
+            "get": {
+                "summary": "List active items in a service catalog",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Paginated catalog items"
+                    }
+                }
+            },
+            "post": {
+                "summary": "Create a manual catalog item",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created catalog item"
+                    }
+                }
+            }
+        },
+        "/catalogs/{catalog_uuid}/items/{item_uuid}/": {
+            "parameters": [
+                {
+                    "name": "catalog_uuid",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                },
+                {
+                    "name": "item_uuid",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                }
+            ],
+            "get": {
+                "summary": "Retrieve a catalog item",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Catalog item detail"
+                    }
+                }
+            },
+            "put": {
+                "summary": "Update a manual catalog item",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Updated catalog item"
+                    }
+                }
+            },
+            "patch": {
+                "summary": "Partially update a manual catalog item",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Updated catalog item"
+                    }
+                }
+            },
+            "delete": {
+                "summary": "Soft-delete a manual catalog item and remove its SKU rates from price lists",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Deleted"
+                    }
+                }
+            }
+        },
+        "/catalogs/{catalog_uuid}/items/{item_uuid}/affected-price-lists/": {
+            "parameters": [
+                {
+                    "name": "catalog_uuid",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                },
+                {
+                    "name": "item_uuid",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                }
+            ],
+            "get": {
+                "summary": "Preview price lists affected by deleting this catalog item",
+                "tags": [
+                    "Catalogs"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Affected price lists"
+                    }
+                }
+            }
+        },
+        "/price-lists/{price_list_uuid}/catalog-items/": {
+            "parameters": [
+                {
+                    "name": "price_list_uuid",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                }
+            ],
+            "get": {
+                "summary": "List active catalog items from enabled catalogs with rated/unrated status for this price list",
+                "tags": [
+                    "Price Lists"
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Paginated catalog SKU rate status"
+                    }
+                }
+            }
+        },
+        "/reports/catalog/costs/": {
+            "get": {
+                "summary": "Unified Cost Explorer -> Catalog report across OSAC Events and OCP/KubeVirt rhcm_sku",
+                "tags": [
+                    "Catalogs",
+                    "Reports"
+                ],
+                "parameters": [
+                    {
+                        "name": "start_date",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    },
+                    {
+                        "name": "end_date",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    },
+                    {
+                        "name": "filter[time_scope_value]",
+                        "in": "query",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "filter[resolution]",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "daily",
+                                "monthly"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "filter[catalog]",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "filter[object_type]",
+                        "in": "query",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "filter[source]",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "all",
+                                "events",
+                                "openshift"
+                            ]
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Catalog cost breakdown grouped by catalog_item_uuid"
+                    }
+                }
+            }
         }
     },
     "externalDocs": {
@@ -8784,6 +9133,12 @@
                                     "$ref": "#/components/schemas/TagRate"
                                 }
                             ]
+                        }
+                    },
+                    "catalog_item_rates": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/CatalogItemRate"
                         }
                     }
                 }
@@ -13999,6 +14354,211 @@
                         }
                     }
                 }
+            },
+            "CatalogItem": {
+                "type": "object",
+                "properties": {
+                    "uuid": {
+                        "type": "string",
+                        "format": "uuid",
+                        "readOnly": true
+                    },
+                    "catalog_uuid": {
+                        "type": "string",
+                        "format": "uuid",
+                        "readOnly": true
+                    },
+                    "external_sku": {
+                        "type": "string",
+                        "maxLength": 255
+                    },
+                    "external_id": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "osac_tenant_id": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 255
+                    },
+                    "description": {
+                        "type": "string"
+                    },
+                    "object_type": {
+                        "type": "string",
+                        "enum": [
+                            "VM",
+                            "node",
+                            "pod",
+                            "PVC",
+                            "cluster"
+                        ]
+                    },
+                    "external_type": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "published": {
+                        "type": "boolean",
+                        "readOnly": true
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": [
+                            "manual",
+                            "osac"
+                        ],
+                        "readOnly": true
+                    },
+                    "osac_version": {
+                        "type": "integer",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "created_timestamp": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    },
+                    "updated_timestamp": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "external_sku",
+                    "name",
+                    "object_type"
+                ]
+            },
+            "Catalog": {
+                "type": "object",
+                "properties": {
+                    "uuid": {
+                        "type": "string",
+                        "format": "uuid",
+                        "readOnly": true
+                    },
+                    "name": {
+                        "type": "string",
+                        "maxLength": 255
+                    },
+                    "description": {
+                        "type": "string"
+                    },
+                    "enabled": {
+                        "type": "boolean"
+                    },
+                    "version": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": [
+                            "manual",
+                            "osac"
+                        ],
+                        "readOnly": true
+                    },
+                    "external_id": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "item_count": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/CatalogItem"
+                        },
+                        "readOnly": true
+                    },
+                    "created_timestamp": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    },
+                    "updated_timestamp": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "name"
+                ]
+            },
+            "CatalogItemRate": {
+                "type": "object",
+                "properties": {
+                    "uuid": {
+                        "type": "string",
+                        "format": "uuid",
+                        "readOnly": true
+                    },
+                    "catalog_item_uuid": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "catalog_uuid": {
+                        "type": "string",
+                        "format": "uuid",
+                        "readOnly": true
+                    },
+                    "catalog_name": {
+                        "type": "string",
+                        "readOnly": true
+                    },
+                    "catalog_enabled": {
+                        "type": "boolean",
+                        "readOnly": true
+                    },
+                    "external_sku": {
+                        "type": "string",
+                        "readOnly": true
+                    },
+                    "item_name": {
+                        "type": "string",
+                        "readOnly": true
+                    },
+                    "object_type": {
+                        "type": "string",
+                        "readOnly": true
+                    },
+                    "measurement": {
+                        "type": "string",
+                        "enum": [
+                            "hour",
+                            "month"
+                        ]
+                    },
+                    "rate": {
+                        "type": "string"
+                    },
+                    "cost_type": {
+                        "type": "string",
+                        "enum": [
+                            "Infrastructure",
+                            "Supplementary"
+                        ]
+                    }
+                },
+                "required": [
+                    "catalog_item_uuid",
+                    "measurement",
+                    "rate"
+                ]
             }
         }
     }

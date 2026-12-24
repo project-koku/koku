@@ -26,6 +26,7 @@ WITH gpu_rtu_cost AS (
         AND rtu.usage_start <= DATE({{end_date}})
         AND rtu.source_uuid = {{source_uuid}}::uuid
         AND rtu.namespace = 'GPU unallocated'
+        AND rtu.metric_type != 'catalog_sku'
         AND (rtu.monthly_cost_type IS NULL OR rtu.monthly_cost_type NOT IN (
             'worker_distributed', 'platform_distributed', 'gpu_distributed',
             'unattributed_storage', 'unattributed_network'

@@ -9,6 +9,11 @@ import uuid as uuid_mod
 
 from django.db import transaction
 
+from cost_models.catalog_manager import catalog_item_rates_unchanged
+from cost_models.catalog_manager import CatalogException
+from cost_models.catalog_manager import notify_catalog_rates_changed
+from cost_models.catalog_manager import sync_price_list_catalog_item_rates
+from cost_models.models import CatalogItemRate
 from cost_models.models import CostModel
 from cost_models.models import CostModelMap
 from cost_models.models import PriceList
@@ -80,6 +85,8 @@ class PriceListManager:
             allowed_fields = allowed_fields | {"effective_start_date"}
         if "effective_end_date" in data and data["effective_end_date"] == self._model.effective_end_date:
             allowed_fields = allowed_fields | {"effective_end_date"}
+        if "catalog_item_rates" in data and catalog_item_rates_unchanged(self._model, data["catalog_item_rates"]):
+            allowed_fields = allowed_fields | {"catalog_item_rates"}
         disallowed = set(data.keys()) - allowed_fields
         if disallowed:
             raise PriceListException(
@@ -87,11 +94,24 @@ class PriceListManager:
                 "Only name, description, and status can be updated."
             )
 
+    def _apply_catalog_item_rates(self, catalog_item_rates):
+        """Sync CatalogItemRate rows for self._model, converting CatalogException to PriceListException."""
+        if catalog_item_rates is None:
+            return False
+        try:
+            return sync_price_list_catalog_item_rates(self._model, catalog_item_rates)
+        except CatalogException as err:
+            raise PriceListException(str(err))
+
     def create(self, **data):
-        """Create a price list and populate Rate rows if rates are provided."""
-        self._model = PriceList.objects.create(**data)
-        if self._model.rates and isinstance(self._model.rates, list):
-            sync_rate_table(self._model, copy.deepcopy(self._model.rates))
+        """Create a price list and populate Rate + CatalogItemRate rows if provided."""
+        catalog_item_rates = data.pop("catalog_item_rates", None)
+        with transaction.atomic():
+            self._model = PriceList.objects.create(**data)
+            if self._model.rates and isinstance(self._model.rates, list):
+                sync_rate_table(self._model, copy.deepcopy(self._model.rates))
+            if self._apply_catalog_item_rates(catalog_item_rates):
+                notify_catalog_rates_changed()
         return self._model
 
     def update(self, **data):
@@ -111,6 +131,8 @@ class PriceListManager:
         re_enabling = data.get("enabled") is True
         self._validate_disabled_update(data, re_enabling)
 
+        catalog_item_rates = data.pop("catalog_item_rates", None)
+
         rates_changed = "rates" in data and _strip_for_comparison(data["rates"]) != _strip_for_comparison(
             self._model.rates
         )
@@ -125,19 +147,23 @@ class PriceListManager:
         self._model.rates = data.get("rates", self._model.rates)
         self._model.enabled = data.get("enabled", self._model.enabled)
 
-        if rates_changed or dates_changed:
-            self._model.version += 1
-
         rates_data = copy.deepcopy(self._model.rates) if self._model.rates else []
         if "rates" not in data:
             # The stored JSON, not a client payload: read it the way migration 0013 did.
             rates_data = as_migrated(rates_data)
-        # One transaction: if the Rate sync fails, the saved rates JSON, name and version roll back too.
+
+        # One transaction: if Rate or CatalogItemRate sync fails, everything rolls back together.
         with transaction.atomic():
+            catalog_rates_changed = self._apply_catalog_item_rates(catalog_item_rates)
+            if rates_changed or dates_changed or catalog_rates_changed:
+                self._model.version += 1
+
             self._model.save()
             sync_rate_table(self._model, rates_data)
+            if dates_changed or catalog_rates_changed:
+                notify_catalog_rates_changed()
 
-        if rates_changed or dates_changed:
+        if rates_changed or dates_changed or catalog_rates_changed:
             self._trigger_recalculation()
 
         return self._model
@@ -206,6 +232,16 @@ class PriceListManager:
             available = max_length - len("Copy of ")
             new_name = f"Copy of {self._model.name[:available]}"
 
+        active_catalog_rates = [
+            {
+                "catalog_item_uuid": r.catalog_item_id,
+                "measurement": r.measurement,
+                "rate": r.rate,
+                "cost_type": r.cost_type,
+            }
+            for r in CatalogItemRate.objects.filter(price_list=self._model, catalog_item__deleted_at__isnull=True)
+        ]
+
         return self.create(
             name=new_name,
             description=self._model.description,
@@ -215,6 +251,7 @@ class PriceListManager:
             enabled=True,
             version=1,
             rates=_strip_enrichment(self._model.rates),
+            catalog_item_rates=active_catalog_rates,
         )
 
     def delete(self):
@@ -228,7 +265,11 @@ class PriceListManager:
                 f"Cannot delete price list '{self._model.name}': " f"it is assigned to {assigned_count} cost model(s)."
             )
 
-        self._model.delete()
+        with transaction.atomic():
+            # Explicit ordered delete: CatalogItemRate uses ON DELETE NO ACTION (models.PROTECT).
+            CatalogItemRate.objects.filter(price_list=self._model).delete()
+            self._model.delete()
+            notify_catalog_rates_changed()
         self._model = None
 
     @staticmethod
@@ -269,6 +310,7 @@ class PriceListManager:
                     for priority, pl_uuid in enumerate(price_list_uuids, start=1)
                 ]
             )
+            notify_catalog_rates_changed()
 
     @staticmethod
     def get_cost_model_price_lists(cost_model_uuid):

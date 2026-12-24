@@ -16,6 +16,7 @@ UI_SUMMARY_TABLES = (
     "reporting_events_cost_summary_by_project_p",
     "reporting_events_cost_summary_by_service_p",
     "reporting_events_usage_summary_by_meter_p",
+    "reporting_events_cost_summary_by_catalog_p",
 )
 
 

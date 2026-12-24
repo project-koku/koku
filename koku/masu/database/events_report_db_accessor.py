@@ -6,6 +6,7 @@
 import datetime
 import logging
 import pkgutil
+import uuid as uuid_mod
 from calendar import monthrange
 from decimal import Decimal
 from decimal import InvalidOperation
@@ -18,6 +19,7 @@ from django_tenants.utils import schema_context
 
 from api.common import log_json
 from api.provider.models import Provider
+from cost_models.models import CatalogItem
 from koku.database import SQLScriptAtomicExecutorMixin
 from koku.pg_partition import PartitionHandlerMixin
 from masu.database import EVENTS_REPORT_TABLE_MAP
@@ -48,6 +50,44 @@ def _to_date(val):
     if isinstance(val, datetime.date):
         return val
     return parse(str(val)).date()
+
+
+def _parse_uuid_or_none(val):
+    if not val:
+        return None
+    try:
+        return uuid_mod.UUID(str(val))
+    except (ValueError, TypeError):
+        return None
+
+
+def _build_catalog_item_lookup():
+    """Build in-memory SKU/external_id -> CatalogItem.uuid lookup for active items."""
+    by_sku_tenant = {}
+    by_sku_global = {}
+    by_ext_id = {}
+    for ci_uuid, ext_sku, ext_id, osac_tenant in CatalogItem.objects.filter(deleted_at__isnull=True).values_list(
+        "uuid", "external_sku", "external_id", "osac_tenant_id"
+    ):
+        if osac_tenant:
+            by_sku_tenant[(ext_sku, osac_tenant)] = ci_uuid
+        else:
+            by_sku_global[ext_sku] = ci_uuid
+        if ext_id:
+            by_ext_id[ext_id] = ci_uuid
+    return by_sku_tenant, by_sku_global, by_ext_id
+
+
+def _resolve_catalog_item_uuid(row, lookup):
+    explicit = _parse_uuid_or_none(row.get("catalog_item_uuid"))
+    if explicit is not None:
+        return explicit
+    sku = row.get("catalog_item")
+    if not sku:
+        return None
+    by_sku_tenant, by_sku_global, by_ext_id = lookup
+    tenant = row.get("tenant_id") or ""
+    return by_sku_tenant.get((sku, tenant)) or by_sku_global.get(sku) or by_ext_id.get(sku)
 
 
 def _month_bounds(day: datetime.date):
@@ -160,6 +200,7 @@ class EventsReportDBAccessor(SQLScriptAtomicExecutorMixin, PartitionHandlerMixin
                 ).delete()
 
                 dirty_set = set(parsed_dates)
+                catalog_lookup = _build_catalog_item_lookup()
                 to_create = []
                 for row in rows:
                     row_date = _to_date(row["usage_date"])
@@ -186,6 +227,8 @@ class EventsReportDBAccessor(SQLScriptAtomicExecutorMixin, PartitionHandlerMixin
                             service=str(row.get("service") or ""),
                             meter=str(row.get("meter") or ""),
                             catalog_item=row.get("catalog_item") or None,
+                            catalog_item_uuid=_resolve_catalog_item_uuid(row, catalog_lookup),
+                            billing_mode=row.get("billing_mode") or None,
                             instance_type=row.get("instance_type") or None,
                             resource_id=row.get("resource_id") or None,
                             resource_name=row.get("resource_name") or None,
@@ -279,11 +322,14 @@ class EventsReportDBAccessor(SQLScriptAtomicExecutorMixin, PartitionHandlerMixin
             qs.update(markup_cost=F("raw_cost") * markup)
 
     def populate_ui_summary_tables(self, start_date, end_date, source_uuid, tables=UI_SUMMARY_TABLES):
-        """Populate the 5 lean Events UI summary tables for [start_date, end_date]."""
+        """Populate the Events UI summary tables for [start_date, end_date]."""
         start_d = _to_date(start_date)
         end_d = _to_date(end_date)
+        # Ensure full-month partitions exist for calendar-day monthly_presence amortization.
+        part_start = datetime.date(start_d.year, start_d.month, 1)
+        part_end = datetime.date(end_d.year, end_d.month, monthrange(end_d.year, end_d.month)[1])
         with schema_context(self.schema):
-            self._handle_partitions(self.schema, list(tables), start_d, end_d)
+            self._handle_partitions(self.schema, list(tables), part_start, part_end)
         for table_name in tables:
             sql = pkgutil.get_data("masu.database", f"sql/events/ui_summary/{table_name}.sql").decode("utf-8")
             sql_params = {

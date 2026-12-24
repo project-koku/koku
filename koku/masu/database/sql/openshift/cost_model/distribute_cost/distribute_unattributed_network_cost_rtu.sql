@@ -29,7 +29,7 @@ WITH network_rtu_cost AS (
         -- insert_markup_rates_to_usage.sql): their dollar amount is already
         -- included below via network_infra's lids.infrastructure_markup_cost.
         -- Counting both would double the markup contribution to this pool.
-        AND rtu.metric_type != 'markup'
+        AND rtu.metric_type NOT IN ('markup', 'catalog_sku')
         AND (rtu.monthly_cost_type IS NULL OR rtu.monthly_cost_type NOT IN (
             'worker_distributed', 'platform_distributed', 'gpu_distributed',
             'unattributed_storage', 'unattributed_network'
@@ -236,7 +236,7 @@ FROM (
         -- insert_markup_rates_to_usage.sql): their dollar amount is already
         -- included below via network_infra's lids.infrastructure_markup_cost.
         -- Counting both would double the markup contribution to this pool.
-        AND rtu.metric_type != 'markup'
+        AND rtu.metric_type NOT IN ('markup', 'catalog_sku')
         AND (rtu.monthly_cost_type IS NULL OR rtu.monthly_cost_type NOT IN (
             'worker_distributed', 'platform_distributed', 'gpu_distributed',
             'unattributed_storage', 'unattributed_network'
@@ -309,7 +309,7 @@ AND NOT EXISTS (
         -- insert_markup_rates_to_usage.sql): their dollar amount is already
         -- included below via network_infra's lids.infrastructure_markup_cost.
         -- Counting both would double the markup contribution to this pool.
-        AND rtu.metric_type != 'markup'
+        AND rtu.metric_type NOT IN ('markup', 'catalog_sku')
         AND (rtu.monthly_cost_type IS NULL OR rtu.monthly_cost_type NOT IN (
             'worker_distributed', 'platform_distributed', 'gpu_distributed',
             'unattributed_storage', 'unattributed_network'

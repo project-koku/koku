@@ -32,6 +32,7 @@ from api.metrics import constants as metric_constants
 from api.report.constants import URL_ENCODED_SAFE
 from api.settings.utils import ListFilter
 from api.settings.utils import SettingsFilter
+from cost_models.catalog_manager import build_price_list_catalog_items
 from cost_models.models import PriceList
 from cost_models.models import PriceListCostModelMap
 from cost_models.models import Rate
@@ -218,6 +219,14 @@ class PriceListViewSet(viewsets.ModelViewSet):
 
         paginator = ListPaginator(rate_data, request)
         return paginator.paginated_response
+
+    @method_decorator(never_cache)
+    @action(detail=True, methods=["get"], url_path="catalog-items")
+    def catalog_items(self, request, uuid=None):
+        """Return active catalog items from enabled catalogs alongside this price list's SKU rate (or unrated)."""
+        price_list = get_object_or_404(self.get_queryset(), uuid=uuid)
+        self.check_object_permissions(request, price_list)
+        return ListPaginator(build_price_list_catalog_items(price_list), request).paginated_response
 
     def _build_rate_response(self, price_list, filtered_qs, schema=None):
         """Cross-reference filtered Rate rows with JSON and enrich with metric labels."""
