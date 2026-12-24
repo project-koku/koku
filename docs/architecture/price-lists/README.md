@@ -99,6 +99,7 @@ should treat `rate_id` and `custom_name` as read-only server-managed fields.
 |-------|-----|
 | REST API, serializers, attach/delete, async recalculation | [api-and-lifecycle.md](./api-and-lifecycle.md) |
 | Effective-date resolution, `CostModelDBAccessor`, OCP updater, edge paths | [calculation-and-resolution.md](./calculation-and-resolution.md) |
+| Catalog SKU (`rhcm_sku`) RTU suppression & distribution exclusion | [catalog-sku-suppression.md](./catalog-sku-suppression.md) |
 
 ---
 
