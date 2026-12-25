@@ -557,9 +557,16 @@ def copy_local_report_file_to_s3_bucket(
             copy_data_to_s3_bucket(tracing_id, s3_path, local_filename, fin, metadata, context)
 
 
-def _get_s3_objects(s3_path):
+def get_s3_bucket():
+    """Return Koku's S3 bucket, backed by a new S3 resource."""
     s3_resource = get_s3_resource(settings.S3_ACCESS_KEY, settings.S3_SECRET, settings.S3_REGION)
-    return s3_resource.Bucket(settings.S3_BUCKET_NAME).objects.filter(Prefix=s3_path)
+    return s3_resource.Bucket(settings.S3_BUCKET_NAME)
+
+
+def _get_s3_objects(s3_path, bucket=None):
+    if bucket is None:
+        bucket = get_s3_bucket()
+    return bucket.objects.filter(Prefix=s3_path)
 
 
 def get_or_clear_daily_s3_by_date(csv_s3_path, provider_uuid, start_date, end_date, manifest_id, context, request_id):
@@ -758,7 +765,7 @@ def select_ocp_s3_parquet_keys_to_clear(
 
 
 def get_s3_objects_matching_metadata(
-    request_id, s3_path, *, metadata_key, metadata_value_check, context=None
+    request_id, s3_path, *, metadata_key, metadata_value_check, context=None, bucket=None
 ) -> list[str]:
     if not s3_path:
         return []
@@ -766,7 +773,7 @@ def get_s3_objects_matching_metadata(
         context = {}
     try:
         keys = []
-        for obj_summary in _get_s3_objects(s3_path):
+        for obj_summary in _get_s3_objects(s3_path, bucket):
             existing_object = obj_summary.Object()
             metadata_value = existing_object.metadata.get(metadata_key)
             if metadata_value == metadata_value_check:
@@ -786,7 +793,7 @@ def get_s3_objects_matching_metadata(
 
 
 def get_s3_objects_not_matching_metadata(
-    request_id, s3_path, *, metadata_key, metadata_value_check, context=None
+    request_id, s3_path, *, metadata_key, metadata_value_check, context=None, bucket=None
 ) -> list[str]:
     if not s3_path:
         return []
@@ -794,7 +801,7 @@ def get_s3_objects_not_matching_metadata(
         context = {}
     try:
         keys = []
-        for obj_summary in _get_s3_objects(s3_path):
+        for obj_summary in _get_s3_objects(s3_path, bucket):
             existing_object = obj_summary.Object()
             metadata_value = existing_object.metadata.get(metadata_key)
             if metadata_value != metadata_value_check:
@@ -839,18 +846,20 @@ def delete_s3_objects_not_matching_metadata(
     return delete_s3_objects(request_id, keys_to_delete, context)
 
 
-def delete_s3_objects(request_id, keys_to_delete, context) -> list[str]:
+def delete_s3_objects(request_id, keys_to_delete, context, bucket=None) -> list[str]:
+    if not keys_to_delete:
+        return []
     keys_to_delete = [{"Key": key} for key in keys_to_delete]
     LOG.info(log_json(request_id, msg="attempting to batch delete s3 files", context=context))
-    s3_resource = get_s3_resource(settings.S3_ACCESS_KEY, settings.S3_SECRET, settings.S3_REGION)
-    s3_bucket = s3_resource.Bucket(settings.S3_BUCKET_NAME)
+    if bucket is None:
+        bucket = get_s3_bucket()
     try:
         batch_size = 1000  # AWS S3 delete API limits to 1000 objects per request.
         for batch_number in range(math.ceil(len(keys_to_delete) / batch_size)):
             batch_start = batch_size * batch_number
             batch_end = batch_start + batch_size
             object_keys_batch = keys_to_delete[batch_start:batch_end]
-            s3_bucket.delete_objects(Delete={"Objects": object_keys_batch})
+            bucket.delete_objects(Delete={"Objects": object_keys_batch})
             LOG.info(
                 log_json(
                     request_id,

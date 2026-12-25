@@ -625,6 +625,12 @@ class TestAWSUtils(MasuTestCase):
         )
         self.assertIn("removed batch files from s3 bucket", captured_logs.output[-1])
 
+    @patch("masu.util.aws.common.get_s3_resource")
+    def test_delete_s3_objects_without_keys_does_not_connect(self, mock_resource):
+        """An empty delete returns the same result without building an S3 resource."""
+        self.assertEqual(utils.delete_s3_objects("request_id", [], {}), [])
+        mock_resource.assert_not_called()
+
     def test_remove_s3_objects_not_matching_metadata(self):
         """Test remove_s3_objects_not_matching_metadata."""
         metadata_key = "manifestid"
