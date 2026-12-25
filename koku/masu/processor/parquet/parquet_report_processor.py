@@ -27,6 +27,7 @@ from masu.processor.ocp.ocp_report_parquet_processor import OCPReportParquetProc
 from masu.util.aws.aws_post_processor import AWSPostProcessor
 from masu.util.aws.common import copy_data_to_s3_bucket
 from masu.util.aws.common import delete_s3_objects
+from masu.util.aws.common import get_s3_bucket
 from masu.util.aws.common import get_s3_objects_matching_metadata
 from masu.util.aws.common import get_s3_objects_not_matching_metadata
 from masu.util.aws.common import select_ocp_s3_parquet_keys_to_clear
@@ -711,6 +712,8 @@ class ParquetReportProcessor:
 
     def _delete_old_data_trino(self, filename):
         metadata_key, metadata_value = self.get_metadata_kv(filename.stem)
+        # Building an S3 resource costs more than the listings, so share one across this cleanup.
+        bucket = get_s3_bucket()
 
         to_delete = self.parquet_file_getter(
             self.tracing_id,
@@ -718,6 +721,7 @@ class ParquetReportProcessor:
             metadata_key=metadata_key,
             metadata_value_check=metadata_value,
             context=self.error_context,
+            bucket=bucket,
         )
         to_delete.extend(
             self.parquet_file_getter(
@@ -726,6 +730,7 @@ class ParquetReportProcessor:
                 metadata_key=metadata_key,
                 metadata_value_check=metadata_value,
                 context=self.error_context,
+                bucket=bucket,
             )
         )
         to_delete.extend(
@@ -735,6 +740,7 @@ class ParquetReportProcessor:
                 metadata_key=metadata_key,
                 metadata_value_check=metadata_value,
                 context=self.error_context,
+                bucket=bucket,
             )
         )
 
@@ -753,7 +759,7 @@ class ParquetReportProcessor:
             if to_delete is None:
                 raise ReportsAlreadyProcessed
 
-        delete_s3_objects(self.tracing_id, to_delete, self.error_context)
+        delete_s3_objects(self.tracing_id, to_delete, self.error_context, bucket=bucket)
 
     def _deduplicate_after_write(self, filename):
         """Post-write dedup: detect and remove duplicate parquet files from concurrent payloads.

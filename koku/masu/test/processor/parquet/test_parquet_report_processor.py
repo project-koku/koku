@@ -8,7 +8,10 @@ import os
 import shutil
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import ANY
+from unittest.mock import call
 from unittest.mock import MagicMock
+from unittest.mock import Mock
 from unittest.mock import patch
 from unittest.mock import PropertyMock
 
@@ -634,6 +637,81 @@ class TestParquetReportProcessor(MasuTestCase):
         mock_write.assert_called()
         mock_create_table.assert_called()
 
+    def _run_trino_cleanup(self, provider_type, metadata_by_path):
+        """Run the pre-write cleanup against stubbed S3 listings and return the resource mock."""
+        filename = Path("pod_usage.2023-01-01.42.0.csv")
+        ocp = provider_type == Provider.PROVIDER_OCP
+        processor = ParquetReportProcessor(
+            schema_name=self.schema,
+            report_path=filename,
+            provider_uuid=self.ocp_provider_uuid if ocp else self.aws_provider_uuid,
+            provider_type=provider_type,
+            manifest_id=42,
+            context={
+                "tracing_id": self.tracing_id,
+                "start_date": self.today,
+                "ocp_files_to_process": {
+                    filename.stem: {"meta_reportdatestart": "2023-01-01", "meta_reportnumhours": "24"}
+                },
+            },
+        )
+
+        def list_objects(Prefix):
+            summaries = []
+            for key, metadata in metadata_by_path.get(Prefix, {}).items():
+                summary = Mock(key=key)
+                summary.Object.return_value = Mock(key=key, metadata=metadata)
+                summaries.append(summary)
+            return summaries
+
+        with (
+            patch.object(ParquetReportProcessor, "parquet_path_s3", "hourly"),
+            patch.object(ParquetReportProcessor, "parquet_daily_path_s3", "daily"),
+            patch.object(ParquetReportProcessor, "parquet_ocp_on_cloud_path_s3", "cloud"),
+            patch(
+                "masu.processor.parquet.parquet_report_processor.select_ocp_s3_parquet_keys_to_clear",
+                side_effect=lambda _tracing_id, keys, **_kwargs: keys,
+            ),
+            patch("masu.util.aws.common.get_s3_resource") as mock_resource,
+        ):
+            listing = mock_resource.return_value.Bucket.return_value.objects.filter
+            listing.side_effect = list_objects
+            processor._delete_old_data_trino(filename)
+        self.assertEqual(listing.call_args_list, [call(Prefix=path) for path in ("hourly", "daily", "cloud")])
+        return mock_resource
+
+    def test__delete_old_data_trino_nothing_to_delete(self):
+        """A cleanup that finds nothing uses one S3 resource and sends no delete."""
+        mock_resource = self._run_trino_cleanup(
+            Provider.PROVIDER_OCP, {"hourly": {"other-day.parquet": {"reportdatestart": "2023-01-02"}}}
+        )
+        mock_resource.assert_called_once()
+        mock_resource.return_value.Bucket.return_value.delete_objects.assert_not_called()
+
+    def test__delete_old_data_trino_deletes_from_all_paths(self):
+        """One S3 resource serves all three listings and the delete, for both metadata filters."""
+        cases = (
+            (Provider.PROVIDER_OCP, "reportdatestart", "2023-01-01", "2023-01-02"),
+            (Provider.PROVIDER_AWS, "manifestid", "41", "42"),
+        )
+        for provider_type, metadata_key, delete_value, keep_value in cases:
+            with self.subTest(provider_type=provider_type):
+                paths = ("hourly", "daily", "cloud")
+                mock_resource = self._run_trino_cleanup(
+                    provider_type,
+                    {
+                        path: {
+                            f"{path}/old.parquet": {metadata_key: delete_value},
+                            f"{path}/keep.parquet": {metadata_key: keep_value},
+                        }
+                        for path in paths
+                    },
+                )
+                mock_resource.assert_called_once()
+                mock_resource.return_value.Bucket.return_value.delete_objects.assert_called_once_with(
+                    Delete={"Objects": [{"Key": f"{path}/old.parquet"} for path in paths]}
+                )
+
     @patch.object(ParquetReportProcessor, "parquet_ocp_on_cloud_path_s3", return_value="")
     @patch.object(ParquetReportProcessor, "parquet_daily_path_s3", return_value="")
     @patch.object(ParquetReportProcessor, "parquet_path_s3", return_value="")
@@ -769,7 +847,7 @@ class TestParquetReportProcessor(MasuTestCase):
             current_reportnumhours="24",
             context=report_processor.error_context,
         )
-        mock_delete.assert_called_once_with(self.tracing_id, [], report_processor.error_context)
+        mock_delete.assert_called_once_with(self.tracing_id, [], report_processor.error_context, bucket=ANY)
 
     @patch("masu.processor._tasks.process.CostUsageReportStatus.objects")
     def test_get_metadata_ocp(self, mock_stats):
