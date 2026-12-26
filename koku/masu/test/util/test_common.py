@@ -22,6 +22,7 @@ from api.iam.test.iam_test_case import FakeTrinoConn
 from api.iam.test.iam_test_case import FakeTrinoCur
 from api.models import Provider
 from api.utils import DateHelper
+from koku.cache import build_trino_table_exists_key
 from masu.config import Config
 from masu.test import MasuTestCase
 from reporting.provider.all.models import EnabledTagKeys
@@ -506,6 +507,36 @@ class CommonUtilTests(MasuTestCase):
 
         result, _ = common_utils.execute_trino_query(self.schema, "SELECT 'one', 'two', 'three';")
         self.assertEqual(result, expected)
+
+    @patch("masu.util.common.execute_trino_query")
+    def test_trino_table_exists_caches_existing_table(self, mock_query):
+        """An existing table is looked up in Trino once per schema and table."""
+        mock_query.return_value = (["table_name"], None)
+        cache = {}
+        with (
+            patch("masu.util.common.get_value_from_cache", side_effect=cache.get),
+            patch("masu.util.common.set_value_in_cache", side_effect=cache.__setitem__),
+        ):
+            self.assertIs(common_utils.trino_table_exists(self.schema, "table_name"), True)
+            self.assertIs(common_utils.trino_table_exists(self.schema, "table_name"), True)
+            self.assertEqual(mock_query.call_count, 1)
+            self.assertTrue(common_utils.trino_table_exists(self.schema, "other_table"))
+            self.assertTrue(common_utils.trino_table_exists("other_schema", "table_name"))
+            self.assertEqual(mock_query.call_count, 3)
+        self.assertIn(build_trino_table_exists_key(self.schema, "table_name"), cache)
+
+    @patch("masu.util.common.execute_trino_query")
+    def test_trino_table_exists_does_not_cache_missing_table(self, mock_query):
+        """A missing table is checked again, so a table created later is found."""
+        mock_query.side_effect = [([], None), (["table_name"], None)]
+        cache = {}
+        with (
+            patch("masu.util.common.get_value_from_cache", side_effect=cache.get),
+            patch("masu.util.common.set_value_in_cache", side_effect=cache.__setitem__),
+        ):
+            self.assertIs(common_utils.trino_table_exists(self.schema, "table_name"), False)
+            self.assertEqual(cache, {})
+            self.assertIs(common_utils.trino_table_exists(self.schema, "table_name"), True)
 
     @patch("masu.util.common.execute_trino_query")
     def test_trino_table_exists(self, mock_query):

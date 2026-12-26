@@ -33,6 +33,9 @@ from pydantic import field_validator
 import koku.trino_database as trino_db
 from api.common import log_json
 from api.utils import DateHelper
+from koku.cache import build_trino_table_exists_key
+from koku.cache import get_value_from_cache
+from koku.cache import set_value_in_cache
 from koku.reportdb_accessor import get_report_db_accessor
 from masu.config import Config
 from masu.database.report_manifest_db_accessor import ReportManifestDBAccessor
@@ -448,12 +451,21 @@ def execute_trino_query(schema_name, sql, params=None):
 
 
 def trino_table_exists(schema_name, table_name):
-    """Given a schema and table name, check for an existing table in Trino."""
+    """Given a schema and table name, check for an existing table in Trino.
+
+    Only an existing table is cached. A missing table is checked again, because it may be created at any time.
+    """
+    cache_key = build_trino_table_exists_key(schema_name, table_name)
+    if get_value_from_cache(cache_key):
+        return True
 
     LOG.info(log_json(msg="checking for Trino table", schema=schema_name, table=table_name))
     table_check_sql = get_report_db_accessor().get_table_check_sql(table_name, schema_name)
     table, _ = execute_trino_query(schema_name, table_check_sql)
-    return bool(table)
+    exists = bool(table)
+    if exists:
+        set_value_in_cache(cache_key, exists)
+    return exists
 
 
 def source_in_trino_table(schema_name, source_uuid, table_name):
