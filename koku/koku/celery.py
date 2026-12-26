@@ -339,6 +339,19 @@ app.conf.beat_schedule["expire_ingress_staging"] = {
     "schedule": crontab(minute=0),
 }
 
+# Publish database health gauges. The dead row check reads statistics for every table, so it
+# runs less often. A run that is still queued when the next one is due is dropped.
+app.conf.beat_schedule["collect_db_session_metrics"] = {
+    "task": "masu.celery.tasks.collect_db_session_metrics",
+    "schedule": crontab(minute="*/5"),
+    "options": {"expires": 300},
+}
+app.conf.beat_schedule["collect_db_dead_row_metrics"] = {
+    "task": "masu.celery.tasks.collect_db_dead_row_metrics",
+    "schedule": crontab(minute=20),
+    "options": {"expires": 3600},
+}
+
 
 # Celery timeout if broker is unavailable to avoid blocking indefinitely
 app.conf.broker_transport_options = {"max_retries": 4, "interval_start": 0, "interval_step": 0.5, "interval_max": 3}
