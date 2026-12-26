@@ -107,6 +107,32 @@ class PostgresReportDBAccessor(ReportDBAccessor):
               {manifest_clause}
         """
 
+    def get_delete_day_by_source_file_sql(
+        self,
+        schema_name: str,
+        table_name: str,
+        source: str,
+        year: str,
+        month: str,
+        start_date: str,
+        source_file: str,
+    ):
+        """Return (SQL, params) to delete a day's data for one CSV stem.
+
+        Size-split siblings use different source_file values, so deleting one part
+        leaves the others intact. Legacy NULL source_file rows are not matched.
+        Schema/table are quoted identifiers; all filter values are bound params.
+        """
+        sql = f"""
+            DELETE FROM "{schema_name}"."{table_name}"
+            WHERE source = %s
+              AND year = %s
+              AND month = %s
+              AND {DATE_COLUMN} = %s::date
+              AND source_file = %s
+        """
+        return sql, (source, year, month, start_date, source_file)
+
     def get_check_day_exists_sql(
         self,
         schema_name: str,

@@ -65,6 +65,23 @@ class ReportDBAccessor(ABC):
         pass
 
     @abstractmethod
+    def get_delete_day_by_source_file_sql(
+        self,
+        schema_name: str,
+        table_name: str,
+        source: str,
+        year: str,
+        month: str,
+        start_date: str,
+        source_file: str,
+    ):
+        """Return (SQL, params) to delete a day's data for one CSV source_file stem.
+
+        Values must be bound parameters, not interpolated into the SQL string.
+        """
+        pass
+
+    @abstractmethod
     def get_check_day_exists_sql(
         self,
         schema_name: str,

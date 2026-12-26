@@ -6,6 +6,7 @@
 import datetime
 import logging
 import os
+import re
 from functools import cached_property
 from pathlib import Path
 
@@ -48,6 +49,11 @@ PARQUET_EXT = ".parquet"
 
 DAILY_FILE_TYPE = "daily"
 OPENSHIFT_REPORT_TYPE = "openshift"
+
+# Server-generated daily CSV stems only:
+# {report_type}.{YYYY-MM-DD}.{manifest_id}.{counter}
+# Reject uploader-supplied fallback names before any delete SQL runs.
+OCP_DAILY_SOURCE_FILE_RE = re.compile(r"^[a-z_]+\.\d{4}-\d{2}-\d{2}\.\d+\.\d+$")
 
 
 class ReportsAlreadyProcessed(Exception):
@@ -388,6 +394,11 @@ class ParquetReportProcessor:
             if self.provider_type == Provider.PROVIDER_OCP:
                 self.start_date = self.ocp_files_to_process[csv_filename.stem]["meta_reportdatestart"]
 
+            # Same-CSV-part replace must run every file (outside parquet_cleared
+            # tracker, which strips the size-split counter). Always on for on-prem.
+            if isOnPrem and self.provider_type == Provider.PROVIDER_OCP:
+                self._delete_same_source_file_postgres(Path(csv_filename))
+
             self._delete_old_data(Path(csv_filename))
             if self.provider_type == Provider.PROVIDER_OCP and self.report_type is None:
                 msg = "Unknown report type, skipping file processing"
@@ -606,6 +617,10 @@ class ParquetReportProcessor:
         if self._provider_type == Provider.PROVIDER_OCP:
             metadata["ReportDateStart"] = self.ocp_files_to_process[filename]["meta_reportdatestart"]
             metadata["ReportNumHours"] = self.ocp_files_to_process[filename]["meta_reportnumhours"]
+            # On-prem Postgres writer only; keep out of SaaS S3 object metadata
+            # (botocore rejects non-ASCII metadata values).
+            if settings.ONPREM:
+                metadata["SourceFile"] = filename
         return metadata
 
     def get_metadata_kv(self, filename) -> tuple[str, str]:
@@ -708,6 +723,29 @@ class ParquetReportProcessor:
         # Processor handles deleting from all relevant tables (raw and daily for OCP)
         processor = self._get_report_processor(daily=False)
         processor.delete_day_postgres(self.start_date, reportnumhours)
+
+    def _delete_same_source_file_postgres(self, filename):
+        """Delete prior on-prem rows for this CSV stem before rewrite.
+
+        Runs outside the s3_parquet_cleared_tracker gate so size-split sibling
+        retries and same-part replays remain idempotent.
+
+        Only server-generated daily stems are eligible. Fallback archives keep
+        uploader-supplied names and must not drive destructive SQL.
+        """
+        source_file = filename.stem
+        if not OCP_DAILY_SOURCE_FILE_RE.fullmatch(source_file):
+            LOG.info(
+                log_json(
+                    self.tracing_id,
+                    msg="skipping source_file replace for non-daily stem",
+                    context=self.error_context,
+                    source_file=source_file,
+                )
+            )
+            return
+        processor = self._get_report_processor(daily=False)
+        processor.delete_by_source_file_postgres(self.start_date, source_file)
 
     def _delete_old_data_trino(self, filename):
         metadata_key, metadata_value = self.get_metadata_kv(filename.stem)
