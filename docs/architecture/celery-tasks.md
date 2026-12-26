@@ -868,6 +868,27 @@ The following tasks are scheduled via Celery Beat in `koku/koku/celery.py`:
 
 ---
 
+### Database Health Metrics
+
+**Tasks**: `masu.celery.tasks.collect_db_session_metrics` and `masu.celery.tasks.collect_db_dead_row_metrics`
+
+**Schedule**: Every 5 minutes for sessions, hourly at minute 20 for dead rows. A run that is still queued when the next one is due expires.
+
+**Queue**: `DEFAULT`
+
+**Description**: Publishes gauges about the primary database. See [`db_health.py`](../../koku/masu/database/db_health.py).
+
+| Gauge | Meaning |
+|-------|---------|
+| `koku_db_stalled_client_write_sessions` | Sessions stuck sending data to their client for over 30 minutes |
+| `koku_db_oldest_transaction_age_seconds` | Age of the oldest open transaction |
+| `koku_db_dead_row_ratio` | Highest dead to live row ratio among tables with over 5 million dead rows |
+| `koku_db_health_check_timestamp_seconds{check}` | When the `sessions` or `dead_rows` check last succeeded |
+
+Each run sets the gauges only on the worker pod that ran it, so other pods can report old values. Alerts must use the pod with the newest timestamp, and must fire when that timestamp is too old.
+
+---
+
 ## Additional Utility Tasks
 
 ### `masu.celery.tasks.collect_queue_metrics`
