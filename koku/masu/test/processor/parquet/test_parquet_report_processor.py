@@ -6,9 +6,11 @@ import datetime
 import logging
 import os
 import shutil
+import tempfile
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
+from unittest.mock import Mock
 from unittest.mock import patch
 from unittest.mock import PropertyMock
 
@@ -570,6 +572,34 @@ class TestParquetReportProcessor(MasuTestCase):
         mock_create_bill.assert_called()
         mock_partition.assert_called()
         mock_sync.assert_called()
+
+    @patch("masu.processor.parquet.parquet_report_processor.copy_data_to_s3_bucket")
+    def test_create_parquet_table_syncs_written_paths(self, mock_copy):
+        """The sync gets only the S3 paths written for its own table, and is forced for a new table."""
+        processor = self.report_processor
+        frame = pd.DataFrame({"a": [1]})
+        with tempfile.TemporaryDirectory() as tmp:
+            processor._write_parquet_to_file(f"{tmp}/f.parquet", "f", ".parquet", frame)
+            processor._write_parquet_to_file(f"{tmp}/d.parquet", "f", "_d.parquet", frame, file_type="daily")
+            mock_copy.side_effect = Exception("upload failed")
+            failed = processor._write_parquet_to_file(f"{tmp}/x.parquet", "f", "_x.parquet", frame)
+        self.assertFalse(failed)
+
+        for daily, path in ((False, processor.parquet_path_s3), (True, processor.parquet_daily_path_s3)):
+            for exists in (True, False):
+                with self.subTest(daily=daily, table_exists=exists):
+                    report_processor = Mock(schema_exists=Mock(return_value=True), _s3_path=path.split("/source=")[0])
+                    report_processor.table_exists.return_value = exists
+                    with patch.object(processor, "_get_report_processor", return_value=report_processor):
+                        processor.create_parquet_table(["a"], daily=daily)
+                    report_processor.sync_hive_partitions.assert_called_once_with({path}, force=not exists)
+
+    @patch("masu.processor.parquet.parquet_report_processor.copy_data_to_s3_bucket", side_effect=Exception("failed"))
+    def test_failed_upload_is_not_recorded_as_written(self, _):
+        """A path is only recorded after a successful upload."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.report_processor._write_parquet_to_file(f"{tmp}/x.parquet", "f", ".parquet", pd.DataFrame({"a": [1]}))
+        self.assertEqual(self.report_processor.written_s3_paths, set())
 
     @patch.object(ParquetReportProcessor, "convert_to_parquet")
     def test_process(self, mock_convert):

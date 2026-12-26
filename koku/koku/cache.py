@@ -307,6 +307,11 @@ def build_trino_table_exists_key(schema_name, table_name):
     return f"table-exists-trino-{schema_name}-{table_name}"
 
 
+def build_trino_partition_synced_key(schema_name, table_name, s3_path):
+    """Return the key recording that the partition stored at an S3 path is registered in Trino."""
+    return f"partition-synced-trino-{schema_name}-{table_name}-{s3_path}"
+
+
 def build_enabled_currency_codes_key(schema_name):
     """Return the cache key for a tenant's enabled currency codes."""
     return f"enabled-currency-codes-{schema_name}"
