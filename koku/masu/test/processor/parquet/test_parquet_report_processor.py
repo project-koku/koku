@@ -336,6 +336,19 @@ class TestParquetReportProcessor(MasuTestCase):
             result = self.report_processor_gcp.convert_to_parquet()
             self.assertTrue(result)
 
+    def test_non_ocp_already_processed_stops_conversion(self):
+        """Only OCP splits have per-day coverage metadata."""
+        processor = self.report_processor
+        processor.split_files = [Path("first.csv"), Path("second.csv")]
+        with (
+            patch.object(processor, "_delete_old_data", side_effect=ReportsAlreadyProcessed) as check,
+            patch.object(processor, "convert_csv_to_parquet") as convert,
+            self.assertRaises(ReportsAlreadyProcessed),
+        ):
+            processor.convert_to_parquet()
+        check.assert_called_once_with(processor.split_files[0])
+        convert.assert_not_called()
+
     def test_ocp_multiday_conversion(self):
         """Only days with improved coverage are written and marked cleared, in either input order."""
         covered = Path(f"pod_usage.2023-01-01.{self.ocp_manifest_id}.0.csv")
