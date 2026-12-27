@@ -488,6 +488,56 @@ INSERT INTO hive.{{schema | sqlsafe}}.managed_reporting_ocpawscostlineitem_proje
     year,
     month
 )
+{% if distinct_tag_matching %}
+-- Match each distinct set of tag inputs once per day. MAX can be taken in
+-- two stages, first per key and then per row_uuid, even for repeated IDs.
+WITH cte_tagged_aws AS (
+    SELECT *,
+        json_query(tags, 'strict $.openshift_project' OMIT QUOTES) AS tag_project,
+        json_query(tags, 'strict $.openshift_node' OMIT QUOTES) AS tag_node,
+        json_query(tags, 'strict $.openshift_cluster' OMIT QUOTES) AS tag_cluster
+    FROM hive.{{schema | sqlsafe}}.managed_aws_openshift_daily_temp
+    WHERE source = {{cloud_provider_uuid}}
+        AND year = {{year}} AND month = {{month}}
+        AND resource_id_matched = FALSE
+        AND matched_tag <> ''
+        AND ocp_source = {{ocp_provider_uuid}}
+),
+cte_tag_keys AS (
+    SELECT DISTINCT usage_start, matched_tag, tag_project, tag_node, tag_cluster
+    FROM cte_tagged_aws
+),
+cte_tag_matches AS (
+    SELECT k.usage_start, k.matched_tag, k.tag_project, k.tag_node, k.tag_cluster,
+        ocp.namespace, ocp.data_source,
+        max(ocp.cluster_id) AS cluster_id,
+        max(ocp.cluster_alias) AS cluster_alias,
+        max(ocp.node) AS node,
+        max(ocp.persistentvolumeclaim) AS persistentvolumeclaim,
+        max(ocp.persistentvolume) AS persistentvolume,
+        max(ocp.storageclass) AS storageclass,
+        max(ocp.pod_labels) AS pod_labels,
+        max(ocp.volume_labels) AS volume_labels,
+        max(ocp.cost_category_id) AS cost_category_id
+    FROM cte_tag_keys AS k
+    JOIN hive.{{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS ocp
+        ON k.usage_start = ocp.usage_start
+        AND (
+            k.tag_project = ocp.namespace
+            OR k.tag_node = ocp.node
+            OR k.tag_cluster = ocp.cluster_alias
+            OR k.tag_cluster = ocp.cluster_id
+            OR any_match(split(k.matched_tag, ','), x -> strpos(ocp.pod_labels, replace(x, ' ')) != 0)
+            OR any_match(split(k.matched_tag, ','), x -> strpos(ocp.volume_labels, replace(x, ' ')) != 0)
+        )
+    WHERE ocp.source = {{ocp_provider_uuid}}
+        AND ocp.year = {{year}}
+        AND ocp.month IN ({{month}}, CAST(CAST({{month}} AS integer) AS varchar))
+        AND ocp.day IN {{days | inclause}}
+        AND ocp.namespace NOT IN ('Worker unallocated', 'Platform unallocated', 'Storage unattributed', 'Network unattributed')
+    GROUP BY k.usage_start, k.matched_tag, k.tag_project, k.tag_node, k.tag_cluster, ocp.namespace, ocp.data_source
+)
+{% endif %}
 SELECT aws.row_uuid,
         max(ocp.cluster_id) as cluster_id,
         max(ocp.cluster_alias) as cluster_alias,
@@ -528,6 +578,15 @@ SELECT aws.row_uuid,
         {{ocp_provider_uuid}} as ocp_source,
         max(aws.year) as year,
         max(aws.month) as month
+{% if distinct_tag_matching %}
+    FROM cte_tagged_aws AS aws
+    JOIN cte_tag_matches AS ocp
+        ON aws.usage_start = ocp.usage_start
+        AND aws.matched_tag = ocp.matched_tag
+        AND aws.tag_project IS NOT DISTINCT FROM ocp.tag_project
+        AND aws.tag_node IS NOT DISTINCT FROM ocp.tag_node
+        AND aws.tag_cluster IS NOT DISTINCT FROM ocp.tag_cluster
+{% else %}
     FROM hive.{{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary as ocp
     JOIN hive.{{schema | sqlsafe}}.managed_aws_openshift_daily_temp as aws
         ON aws.usage_start = ocp.usage_start
@@ -553,6 +612,7 @@ SELECT aws.row_uuid,
         AND aws.month = {{month}}
         AND aws.resource_id_matched = FALSE
         AND aws.matched_tag is not null and aws.matched_tag != ''
+{% endif %}
     GROUP BY aws.row_uuid, ocp.namespace, ocp.data_source
 ;
 
@@ -606,6 +666,57 @@ INSERT INTO hive.{{schema | sqlsafe}}.managed_reporting_ocpawscostlineitem_proje
     month,
     day
 )
+{% if distinct_tag_matching %}
+-- Keep all AWS temp partitions for this cloud source. Different OCP sources
+-- can contribute different matched_tag values for the same row_uuid.
+WITH cte_tagged_aws AS (
+    SELECT row_uuid, usage_start, matched_tag,
+        json_query(tags, 'strict $.openshift_project' OMIT QUOTES) AS tag_project,
+        json_query(tags, 'strict $.openshift_node' OMIT QUOTES) AS tag_node,
+        json_query(tags, 'strict $.openshift_cluster' OMIT QUOTES) AS tag_cluster
+    FROM hive.{{schema | sqlsafe}}.managed_aws_openshift_daily_temp
+    WHERE source = {{cloud_provider_uuid}}
+        AND year = {{year}} AND month = {{month}}
+        AND resource_id_matched = FALSE
+        AND matched_tag <> ''
+),
+cte_tag_keys AS (
+    SELECT DISTINCT usage_start, matched_tag, tag_project, tag_node, tag_cluster
+    FROM cte_tagged_aws
+),
+cte_ocp AS (
+    SELECT DISTINCT usage_start, source, namespace, node, cluster_alias, cluster_id, pod_labels, volume_labels
+    FROM hive.{{schema | sqlsafe}}.reporting_ocpusagelineitem_daily_summary AS ocp
+    WHERE ocp.namespace NOT IN ('Worker unallocated', 'Platform unallocated', 'Storage unattributed', 'Network unattributed')
+        AND ocp.year = {{year}}
+        AND ocp.month IN ({{month}}, CAST(CAST({{month}} AS integer) AS varchar))
+        AND ocp.day IN {{days | inclause}}
+),
+cte_tag_matches AS (
+    SELECT DISTINCT k.usage_start, k.matched_tag, k.tag_project, k.tag_node, k.tag_cluster, ocp.source
+    FROM cte_tag_keys AS k
+    JOIN cte_ocp AS ocp
+        ON k.usage_start = ocp.usage_start
+        AND (
+            k.tag_project = ocp.namespace
+            OR k.tag_node = ocp.node
+            OR k.tag_cluster = ocp.cluster_alias
+            OR k.tag_cluster = ocp.cluster_id
+            OR any_match(split(k.matched_tag, ','), x -> strpos(ocp.pod_labels, replace(x, ' ')) != 0)
+            OR any_match(split(k.matched_tag, ','), x -> strpos(ocp.volume_labels, replace(x, ' ')) != 0)
+        )
+),
+cte_cluster_counts AS (
+    SELECT aws.row_uuid, count(DISTINCT ocp.source) AS cluster_count
+    FROM cte_tagged_aws AS aws
+    JOIN cte_tag_matches AS ocp
+        ON aws.usage_start = ocp.usage_start
+        AND aws.matched_tag = ocp.matched_tag
+        AND aws.tag_project IS NOT DISTINCT FROM ocp.tag_project
+        AND aws.tag_node IS NOT DISTINCT FROM ocp.tag_node
+        AND aws.tag_cluster IS NOT DISTINCT FROM ocp.tag_cluster
+    GROUP BY aws.row_uuid
+{% else %}
 WITH cte_cluster_counts AS (
     -- Count distinct clusters matching each AWS resource for tag-matched resources
     -- This must query source OCP data to get accurate count across all OCP sources,
@@ -639,6 +750,7 @@ WITH cte_cluster_counts AS (
         AND ocp.day IN {{days | inclause}}
         -- Don't filter by ocp.source here - we want to count ALL matching OCP sources
     GROUP BY aws_temp.row_uuid
+{% endif %}
 ),
 cte_rankings AS (
     SELECT pds.row_uuid,
