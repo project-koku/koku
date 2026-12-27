@@ -105,7 +105,7 @@ def divide_csv_daily(file_path: os.PathLike, manifest_id: int, hour_dict: dict, 
 
     report_type, _ = utils.detect_type(file_path)
     unique_times = data_frame.interval_start.unique()
-    days = list({cur_dt[:10] for cur_dt in unique_times})
+    days = sorted({cur_dt[:10] for cur_dt in unique_times})
     daily_data_frames = [
         {"data_frame": data_frame[data_frame.interval_start.str.contains(cur_day)], "date": cur_day}
         for cur_day in days

@@ -382,13 +382,32 @@ class ParquetReportProcessor:
             return
 
         isOnPrem = settings.ONPREM
+        skipped_days = 0
 
         for csv_filename in file_list:
             # set start date based on data in the file being processed:
             if self.provider_type == Provider.PROVIDER_OCP:
                 self.start_date = self.ocp_files_to_process[csv_filename.stem]["meta_reportdatestart"]
 
-            self._delete_old_data(Path(csv_filename))
+            try:
+                self._delete_old_data(Path(csv_filename))
+            except ReportsAlreadyProcessed:
+                if self.provider_type != Provider.PROVIDER_OCP:
+                    raise
+                # Coverage is compared per day. Other days in this CSV may still add hours.
+                skipped_days += 1
+                LOG.info(
+                    log_json(
+                        self.tracing_id,
+                        msg="skipping OCP day with equal or greater existing coverage",
+                        context=self.error_context,
+                        manifest_id=self.manifest_id,
+                        filename=csv_filename.name,
+                        reportdatestart=str(self.start_date),
+                        reportnumhours=self.ocp_files_to_process[csv_filename.stem]["meta_reportnumhours"],
+                    )
+                )
+                continue
             if self.provider_type == Provider.PROVIDER_OCP and self.report_type is None:
                 msg = "Unknown report type, skipping file processing"
                 LOG.warning(
@@ -428,6 +447,8 @@ class ParquetReportProcessor:
             # PostgreSQL instead and has no S3 Parquet files, so it stays SaaS-only.
             if self.provider_type == Provider.PROVIDER_OCP and not isOnPrem:
                 self._deduplicate_after_write(Path(csv_filename))
+        if skipped_days == len(file_list):
+            raise ReportsAlreadyProcessed
         return True
 
     def create_parquet_table(self, column_names, daily=False):

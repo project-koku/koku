@@ -1981,7 +1981,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                     "masu.processor.ocp.staged_payloads.processing.utils.detect_type",
                     return_value=("storage_usage", None),
                 ):
-                    dates = ["2020-01-01 00:00:00 +UTC", "2020-01-02 00:00:00 +UTC"]
+                    dates = ["2020-01-02 00:00:00 +UTC", "2020-01-01 00:00:00 +UTC"]
                     hour_dict = {"2020-01-01": 1, "2020-01-02": 1}
                     mock_report = {
                         "interval_start": dates,
@@ -1993,7 +1993,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                     daily_files_again = processing.divide_csv_daily(file_path, self.ocp_manifest_id, hour_dict)
                     self.assertNotEqual([], daily_files)
                     self.assertEqual(len(daily_files), 2)
-                    expected_dates = [datetime.strptime(date[:10], "%Y-%m-%d") for date in dates]
+                    expected_dates = [datetime.strptime(date[:10], "%Y-%m-%d") for date in sorted(dates)]
                     gen_files = [
                         f"storage_usage.2020-01-01.{self.ocp_manifest_id}.0.csv",
                         f"storage_usage.2020-01-02.{self.ocp_manifest_id}.0.csv",
@@ -2002,8 +2002,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                         {"filepath": Path(td, gen_file), "date": expected_dates[i], "num_hours": 1}
                         for i, gen_file in enumerate(gen_files)
                     ]
-                    for expected_item in expected:
-                        self.assertIn(expected_item, daily_files)
+                    self.assertEqual(daily_files, expected)
                     gen_files_again = [
                         f"storage_usage.2020-01-01.{self.ocp_manifest_id}.1.csv",
                         f"storage_usage.2020-01-02.{self.ocp_manifest_id}.1.csv",
@@ -2012,8 +2011,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                         {"filepath": Path(td, gen_file), "date": expected_dates[i], "num_hours": 1}
                         for i, gen_file in enumerate(gen_files_again)
                     ]
-                    for expected_item in expected_again:
-                        self.assertIn(expected_item, daily_files_again)
+                    self.assertEqual(daily_files_again, expected_again)
                     manifest = CostUsageReportManifest.objects.get(id=self.ocp_manifest_id)
                     self.assertEqual(manifest.report_tracker[f"storage_usage.2020-01-01.{self.ocp_manifest_id}"], 2)
                     self.assertEqual(manifest.report_tracker[f"storage_usage.2020-01-02.{self.ocp_manifest_id}"], 2)
