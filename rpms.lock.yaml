@@ -914,6 +914,13 @@ arches:
     name: ncurses
     evr: 6.2-12.20210508.el9
     sourcerpm: ncurses-6.2-12.20210508.el9.src.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/baseos/os/Packages/o/openssl-3.5.10-1.el9_9.aarch64.rpm
+    repoid: ubi-9-for-aarch64-baseos-rpms
+    size: 1553315
+    checksum: sha256:7f5d4a2e3b8d91698625f617d8d49d69e2fb18b8656ad02c712509af03833d5f
+    name: openssl
+    evr: 1:3.5.10-1.el9_9
+    sourcerpm: openssl-3.5.10-1.el9_9.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/aarch64/baseos/os/Packages/o/openssl-libs-3.5.10-1.el9_9.aarch64.rpm
     repoid: ubi-9-for-aarch64-baseos-rpms
     size: 2303227
@@ -1737,10 +1744,10 @@ arches:
     name: openblas-srpm-macros
     evr: 2-11.el9
     sourcerpm: openblas-srpm-macros-2-11.el9.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/os/Packages/o/openssl-devel-3.5.10-1.el9_9.i686.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/os/Packages/o/openssl-devel-3.5.10-1.el9_9.x86_64.rpm
     repoid: ubi-9-for-x86_64-appstream-rpms
-    size: 5057457
-    checksum: sha256:52d8bc8919dad21e48e7824f791b6dcf4c7c7147887046a7d35592c3d8ec91e4
+    size: 5057555
+    checksum: sha256:16c3521eb6d6ab47109306671aed1c03e6ca73cc8e0ed35885bfc2188f36ecda
     name: openssl-devel
     evr: 1:3.5.10-1.el9_9
     sourcerpm: openssl-3.5.10-1.el9_9.src.rpm
@@ -2311,13 +2318,6 @@ arches:
     name: expat
     evr: 2.5.0-9.el9_9.11
     sourcerpm: expat-2.5.0-9.el9_9.11.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/g/glibc-2.34-290.el9_9.3.i686.rpm
-    repoid: ubi-9-for-x86_64-baseos-rpms
-    size: 2018345
-    checksum: sha256:932c6e0e80ebdb3f48513bc28f8ebdb2c4c2f895f6393e207e5c8638f054094d
-    name: glibc
-    evr: 2.34-290.el9_9.3
-    sourcerpm: glibc-2.34-290.el9_9.3.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/g/glibc-2.34-290.el9_9.3.x86_64.rpm
     repoid: ubi-9-for-x86_64-baseos-rpms
     size: 2084733
@@ -2360,13 +2360,6 @@ arches:
     name: libedit
     evr: 3.1-39.20210216cvs.el9
     sourcerpm: libedit-3.1-39.20210216cvs.el9.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/l/libgcc-11.5.0-17.el9_9.i686.rpm
-    repoid: ubi-9-for-x86_64-baseos-rpms
-    size: 99284
-    checksum: sha256:22baf1fdb5ad043346a1775c410b913725ece37efc5acf13e1dbe21a3a540a68
-    name: libgcc
-    evr: 11.5.0-17.el9_9
-    sourcerpm: gcc-11.5.0-17.el9_9.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/l/libgfortran-11.5.0-17.el9_9.x86_64.rpm
     repoid: ubi-9-for-x86_64-baseos-rpms
     size: 816211
@@ -2423,10 +2416,17 @@ arches:
     name: ncurses
     evr: 6.2-12.20210508.el9
     sourcerpm: ncurses-6.2-12.20210508.el9.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/o/openssl-libs-3.5.10-1.el9_9.i686.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/o/openssl-3.5.10-1.el9_9.x86_64.rpm
     repoid: ubi-9-for-x86_64-baseos-rpms
-    size: 2430683
-    checksum: sha256:5b6c3750f6d1505916ea1723d083385de25a492027e14030484340da87f28821
+    size: 1577067
+    checksum: sha256:3c254ef9d90dfe1b0572b10a2338e0f6b5ae85fd6a916e6b6134d89abdb1d4a2
+    name: openssl
+    evr: 1:3.5.10-1.el9_9
+    sourcerpm: openssl-3.5.10-1.el9_9.src.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/o/openssl-libs-3.5.10-1.el9_9.x86_64.rpm
+    repoid: ubi-9-for-x86_64-baseos-rpms
+    size: 2442014
+    checksum: sha256:060d468c4132dd45abb1f56b61fce22269d094846938e85e6cc8f87f6f857596
     name: openssl-libs
     evr: 1:3.5.10-1.el9_9
     sourcerpm: openssl-3.5.10-1.el9_9.src.rpm
@@ -2486,13 +2486,6 @@ arches:
     name: vim-filesystem
     evr: 2:8.2.2637-44.el9_9
     sourcerpm: vim-8.2.2637-44.el9_9.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/z/zlib-1.2.11-40.el9.i686.rpm
-    repoid: ubi-9-for-x86_64-baseos-rpms
-    size: 98330
-    checksum: sha256:f95e2fd25a344c1df71295fc2faa4a8e8876472f1f5634d4b5b651fb00139123
-    name: zlib
-    evr: 1.2.11-40.el9
-    sourcerpm: zlib-1.2.11-40.el9.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/codeready-builder/os/Packages/n/ninja-build-1.10.2-6.el9.x86_64.rpm
     repoid: codeready-builder-for-rhel-9-x86_64-rpms
     size: 153299
