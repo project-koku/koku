@@ -32,6 +32,7 @@ packages:
   - openblas
   - openblas-devel
   - openblas-serial
+  - openssl
   - openssl-devel
   - openssl-libs
   - pkgconf-pkg-config
@@ -47,3 +48,11 @@ arches:
   - aarch64
 installWeakDeps: false
 allowerasing: true
+# The Kafka builder uses an older full UBI image. Keep its upgrades in
+# the offline repo even when UBI Minimal already includes these versions.
+reinstallPackages:
+  - glibc
+  - glibc-common
+  - glibc-minimal-langpack
+  - libzstd
+  - openssl-libs
