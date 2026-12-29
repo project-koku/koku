@@ -1331,22 +1331,22 @@ class KafkaMsgHandlerTest(MasuTestCase):
                 mock_summarize_reports.assert_not_called()
 
     def test_summarize_manifest_dates(self):
-        """Test report summarization."""
-        start_date = date(year=2024, month=6, day=17)
-        end_date = date(year=2024, month=7, day=17)
+        """Test that the summary range covers the days of the files when the manifest claims fewer."""
+        CostUsageReportManifest.objects.filter(id=self.ocp_manifest_id).update(
+            report_tracker={
+                f"pod_usage.2024-06-17.{self.ocp_manifest_id}": 1,
+                f"pod_usage.2024-07-17.{self.ocp_manifest_id}": 1,
+            }
+        )
         report_meta = {
             "schema_name": "test_schema",
-            "manifest_id": "1",
+            "manifest_id": self.ocp_manifest_id,
             "provider_uuid": uuid.uuid4(),
             "provider_type": "OCP",
             "compression": "UNCOMPRESSED",
             "file": "/path/to/file.csv",
             "start": "2024-07-17 17:00:00.000000",
             "end": "2024-07-17 17:00:00.000000",
-            "ocp_files_to_process": {
-                "filename1": {"meta_reportdatestart": str(start_date)},
-                "filename2": {"meta_reportdatestart": str(end_date)},
-            },
         }
         expected_meta = [
             {
@@ -1356,17 +1356,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                 "provider_uuid": report_meta.get("provider_uuid"),
                 "manifest_id": report_meta.get("manifest_id"),
                 "start": date(year=2024, month=6, day=17),
-                "end": date(year=2024, month=6, day=30),
-                "manifest_uuid": "1234",
-            },
-            {
-                "schema": report_meta.get("schema_name"),
-                "schema_name": report_meta.get("schema_name"),
-                "provider_type": report_meta.get("provider_type"),
-                "provider_uuid": report_meta.get("provider_uuid"),
-                "manifest_id": report_meta.get("manifest_id"),
-                "start": date(year=2024, month=7, day=1),
-                "end": date(year=2024, month=7, day=17),
+                "end": report_meta.get("end"),
                 "manifest_uuid": "1234",
             },
         ]
