@@ -2024,6 +2024,9 @@
                                         },
                                         {
                                             "$ref": "#/components/schemas/ReportCosts"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftAllInstanceInventory"
                                         }
                                     ]
                                 }
@@ -3690,6 +3693,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3708,8 +3714,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3725,6 +3757,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [

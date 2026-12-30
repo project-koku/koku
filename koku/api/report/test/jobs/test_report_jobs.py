@@ -33,6 +33,8 @@ COMPUTE = reverse("reports-openshift-cpu")
 COSTS = reverse("reports-openshift-costs")
 MEMORY = reverse("reports-openshift-memory")
 ALL_COSTS = reverse("reports-openshift-all-costs")
+ALL_INSTANCE_TYPES = reverse("reports-openshift-all-instance-type")
+ASYNC_REPORTS = (COMPUTE, COSTS, MEMORY, ALL_COSTS, ALL_INSTANCE_TYPES)
 VOLUMES = reverse("reports-openshift-volume")
 MAX_BYTES = 10 * 1024 * 1024
 Status = ReportJob.Status
@@ -178,7 +180,7 @@ class SubmitTest(ReportJobTestCase):
     def test_flag_off_and_unsupported_report_reject_the_parameter(self):
         self.assertEqual(self.get(f"{VOLUMES}?async=true").status_code, 400)
         self.flag.return_value = False
-        for url in (COMPUTE, COSTS, MEMORY, ALL_COSTS):
+        for url in ASYNC_REPORTS:
             with self.subTest(url=url):
                 self.assertEqual(self.get(f"{url}?async=true").status_code, 400)
         self.assertFalse(ReportJob.objects.exists())
@@ -282,7 +284,7 @@ class WorkerTest(ReportJobTestCase):
             "filter[time_scope_units]=month&filter[time_scope_value]=-1&filter[resolution]=monthly&group_by[cluster]=*",
         )
         with override_settings(**RELAXED):
-            for url in (COMPUTE, COSTS, MEMORY, ALL_COSTS):
+            for url in ASYNC_REPORTS:
                 for query in queries:
                     with self.subTest(url=url, query=query):
                         expected = self.get(f"{url}?{query}")

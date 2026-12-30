@@ -38,7 +38,8 @@ class OCPAllStorageView(OCPAllView):
     report = "storage"
 
 
-class OCPAllInstanceTypeView(OCPAllView):
+class OCPAllInstanceTypeView(AsyncReportMixin, OCPAllView):
     """Get OpenShift on All Infrastructure instance usage data."""
 
+    async_report = "openshift-all-instance-types"
     report = "instance_type"

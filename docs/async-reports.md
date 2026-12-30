@@ -12,6 +12,7 @@ Supported reports, relative to `/api/cost-management/v1/`:
 - `reports/openshift/memory/`
 - `reports/openshift/costs/`
 - `reports/openshift/infrastructures/all/costs/`
+- `reports/openshift/infrastructures/all/instance-types/`
 
 Authentication, permissions, and all other query parameters are the same as for the normal request. The result is the
 same JSON as well. CSV is not supported.

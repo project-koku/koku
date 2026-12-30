@@ -32,6 +32,7 @@ REPORT_VIEWS = {
     "openshift-costs": "api.report.ocp.view.OCPCostView",
     "openshift-memory": "api.report.ocp.view.OCPMemoryView",
     "openshift-all-costs": "api.report.all.openshift.view.OCPAllCostView",
+    "openshift-all-instance-types": "api.report.all.openshift.view.OCPAllInstanceTypeView",
 }
 
 
