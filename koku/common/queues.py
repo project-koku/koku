@@ -8,6 +8,8 @@ from masu.processor import is_customer_large
 from masu.processor import is_customer_penalty
 
 DEFAULT = "celery"
+# Reports requested by API clients. Not in QUEUE_LIST, because data processing must not use this queue.
+REPORT_JOBS = "report_jobs"
 
 
 class DownloadQueue(StrEnum):

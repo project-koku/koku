@@ -31,7 +31,7 @@ def restart_celery():
         "-l",
         "info",
         "-Q",
-        "celery,download,hcs,ocp,priority,summary,cost_model,refresh,subs_extraction,subs_transmission",
+        "celery,download,hcs,ocp,priority,summary,cost_model,refresh,report_jobs,subs_extraction,subs_transmission",
     ]
     subprocess.run(cmd)
 

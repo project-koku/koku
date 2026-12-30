@@ -140,6 +140,7 @@ class SaasOnlyBeatScheduleTest(SimpleTestCase):
         "crawl_account_hierarchy": "masu.celery.tasks.crawl_account_hierarchy",
         "source_status_beat": "sources.tasks.source_status_beat",
         "delete_source_beat": "sources.tasks.delete_source_beat",
+        "reconcile_report_jobs": "api.tasks.reconcile_report_jobs",
     }
 
     def test_saas_only_beats_not_registered_when_onprem(self):

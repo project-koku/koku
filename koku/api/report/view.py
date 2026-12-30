@@ -64,7 +64,13 @@ class ReportView(APIView):
 
         """
         LOG.debug(f"API: {request.path} USER: {request.user.username}")
+        return self.get_report(request, **kwargs)
 
+    def get_report(self, request, **kwargs):
+        """Run the report and return its first page or the requested page.
+
+        Workers also call this for async jobs, so it must not depend on middleware or decorators.
+        """
         try:
             params = QueryParameters(request=request, caller=self, **kwargs)
         except ValidationError as exc:

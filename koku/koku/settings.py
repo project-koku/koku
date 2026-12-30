@@ -29,6 +29,7 @@ from corsheaders.defaults import default_headers
 
 from . import database
 from . import sentry  # noqa: F401
+from .async_report_settings import load_async_report_settings
 from .configurator import CONFIGURATOR
 from .env import ENVIRONMENT
 
@@ -246,6 +247,9 @@ OCP_REPORT_THROTTLE_TIGHT_RATE = ENVIRONMENT.get_value("OCP_REPORT_THROTTLE_TIGH
 # Ingress reports POST throttle (req/min per schema). Tunable via app-interface / clowdapp.
 INGRESS_REPORTS_POST_THROTTLE_RATE = ENVIRONMENT.get_value("INGRESS_REPORTS_POST_THROTTLE_RATE", default="20/m")
 
+# Limits of the async report jobs (ASYNC_REPORT_*). Tunable via app-interface / clowdapp.
+globals().update(load_async_report_settings(ENVIRONMENT))
+
 HOSTNAME = ENVIRONMENT.get_value("HOSTNAME", default="localhost")
 
 
@@ -397,7 +401,9 @@ else:
 
 if ENVIRONMENT.bool("CACHED_VIEWS_DISABLED", default=False):
     CACHES.update({CacheEnum.default: {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}})
-DATABASES = {"default": database.config()}
+DATABASES = database.databases()
+# Report jobs are written while serving GET requests, so they cannot use a read replica.
+REPORT_JOBS_DB_ALIAS = database.PRIMARY_DB_ALIAS if database.PRIMARY_DB_ALIAS in DATABASES else "default"
 
 DATABASE_ROUTERS = ("django_tenants.routers.TenantSyncRouter",)
 

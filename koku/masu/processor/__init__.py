@@ -22,6 +22,7 @@ ALLOWED_COMPRESSIONS = (UNCOMPRESSED, GZIP_COMPRESSED)
 # Unleash flag names. Keep sorted by constant name: new flags then land in different
 # places instead of all appending at the end, which conflicts between concurrent PRs.
 APPLY_TAG_MAPPINGS_FLAG = "cost-management.backend.apply-tag-mappings"
+ASYNC_REPORT_JOBS_FLAG = "cost-management.backend.async-report-jobs"
 CONSTANT_CURRENCY_FLAG = "cost-management.backend.constant-currency"
 COST_BREAKDOWN_RTU_UNLEASH_FLAG = "cost-management.backend.cost_breakdown_rates_to_usage"
 COST_MODEL_WRITE_FREEZE_FLAG = "cost-management.backend.disable-cost-model-writes"  # TODO: Clean up
@@ -61,6 +62,11 @@ def is_feature_flag_enabled_by_schema(schema, feature_flag, dev_fallback=False):
 def is_currency_discovery_optimization_enabled(schema: str) -> bool:
     """Keep this rollout OFF unless explicitly enabled, including development."""
     return is_feature_flag_enabled_by_schema(schema, CURRENCY_DISCOVERY_OPTIMIZATION_FLAG, dev_fallback=False)
+
+
+def is_async_report_jobs_enabled(schema: str) -> bool:
+    """Allow API clients to run OpenShift reports as async jobs (SaaS only)."""
+    return not settings.ONPREM and is_feature_flag_enabled_by_schema(schema, ASYNC_REPORT_JOBS_FLAG, dev_fallback=True)
 
 
 def is_apply_tag_mappings_enabled(schema):  # pragma: no cover

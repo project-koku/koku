@@ -11,6 +11,7 @@ This document provides a comprehensive map of all Celery tasks used in the Koku 
 - [HCS (Hybrid Committed Spend) Tasks](#hcs-hybrid-committed-spend-tasks)
 - [Subscriptions (SUBS) Tasks](#subscriptions-subs-tasks)
 - [Sources Tasks](#sources-tasks)
+- [Report Job Tasks](#report-job-tasks)
 - [Scheduled Beat Tasks](#scheduled-beat-tasks)
 - [Queue Configuration](#queue-configuration)
 
@@ -724,6 +725,27 @@ This document provides a comprehensive map of all Celery tasks used in the Koku 
 
 ---
 
+## Report Job Tasks
+
+See [`async-report-jobs.md`](async-report-jobs.md).
+
+### `api.tasks.run_report_job`
+
+**Module**: `koku/api/tasks.py`
+
+**Queue**: `report_jobs` (consumed by `worker-report-jobs`, which reads report data from the read replica)
+
+**Description**: Runs one OpenShift report that an API client requested with `async=true`, and stores the JSON result.
+
+**Key Parameters**:
+- `job_id` - ID of the `ReportJob`
+
+**Time limits**: Set when the job is published, from `ASYNC_REPORT_MAX_RUN_SECONDS`. The hard limit is 30 seconds later.
+
+**Retry Configuration**: None. A failed job is final, and the client submits the request again. When the job may not start yet, because a limit is reached, the task ends and leaves the job queued. The task publishes the next eligible job when it finishes one.
+
+---
+
 ## Scheduled Beat Tasks
 
 The following tasks are scheduled via Celery Beat in `koku/koku/celery.py`:
@@ -841,6 +863,20 @@ The following tasks are scheduled via Celery Beat in `koku/koku/celery.py`:
 **Always Enabled**: Yes
 
 **Description**: Processes delayed/deferred Celery tasks.
+
+---
+
+### Report Job Reconciler
+
+**Task**: `api.tasks.reconcile_report_jobs`
+
+**Schedule**: Every minute
+
+**Enabled**: SaaS only
+
+**Queue**: `celery`
+
+**Description**: Fails jobs that waited too long or lost their worker, deletes expired results and old job records, and publishes queued jobs that no worker picked up. See [`async-report-jobs.md`](async-report-jobs.md).
 
 ---
 
@@ -1091,6 +1127,7 @@ Koku uses multiple queue types to organize task processing:
 8. **HCS_QUEUE** (`hcs`) - Hybrid Committed Spend processing
 9. **SUBS_EXTRACTION_QUEUE** (`subs_extraction`) - Subscription data extraction
 10. **SUBS_TRANSMISSION_QUEUE** (`subs_transmission`) - Subscription data messaging
+11. **REPORT_JOBS** (`report_jobs`) - Reports that API clients request with `async=true`. Not in `QUEUE_LIST`, so data processing cannot use it.
 
 ### Queue Selection Logic
 

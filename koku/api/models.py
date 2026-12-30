@@ -11,4 +11,6 @@ from api.iam.models import User
 from api.provider.models import Provider
 from api.provider.models import ProviderAuthentication
 from api.provider.models import ProviderBillingSource
+from api.report.jobs.models import ReportJob
+from api.report.jobs.models import ReportJobResult
 from api.status.models import Status
