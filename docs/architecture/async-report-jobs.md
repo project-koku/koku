@@ -87,6 +87,11 @@ All of them follow from the maximum run time that is stored in the job:
 
 Celery cannot interrupt a query that is waiting for the database. That is why every query gets its own timeout.
 
+A normal pod deletion, for example during a deployment, does not interrupt a job: the old pod finishes it first. When a
+worker process dies, PostgreSQL notices the closed connection and ends the query within seconds. When a pod or node
+disappears together with its network, PostgreSQL may not notice, and the query runs until its `statement_timeout`.
+Lost jobs are cleaned up once a minute, so `worker_lost` can appear up to a minute after the limit.
+
 ## Permissions
 
 A job stores the user's permissions from the submission, and the worker runs the report with exactly these permissions.
