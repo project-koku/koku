@@ -18,6 +18,7 @@ from api.common.pagination import OrgUnitPagination
 from api.common.pagination import ReportPagination
 from api.common.pagination import ReportRankedPagination
 from api.query_params import QueryParameters
+from api.report.jobs.views import AsyncReportMixin
 
 
 LOG = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def get_paginator(filter_query_params, count, group_by_params=False, monthly_pag
     return paginator
 
 
-class ReportView(APIView):
+class ReportView(AsyncReportMixin, APIView):
     """
     A shared view for all koku reports.
 
@@ -64,6 +65,8 @@ class ReportView(APIView):
 
         """
         LOG.debug(f"API: {request.path} USER: {request.user.username}")
+        if (async_response := self.get_async_response(request, **kwargs)) is not None:
+            return async_response
         return self.get_report(request, **kwargs)
 
     def get_report(self, request, **kwargs):

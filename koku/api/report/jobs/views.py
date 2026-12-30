@@ -24,6 +24,7 @@ from rest_framework.views import APIView
 
 from api.common.throttling import OcpTagQueryThrottle
 from api.query_params import QueryParameters
+from api.report.jobs import runner
 from api.report.jobs import service
 from api.report.jobs.models import ReportJob
 from masu.processor import is_async_report_jobs_enabled
@@ -93,40 +94,39 @@ def _remove_async_param(request):
 class AsyncReportMixin:
     """Let a report view create a job when the request contains async=true.
 
-    Without the feature flag the parameter stays in the query, and the report rejects it as unknown.
+    Without the feature flag, or for a view that is not in REPORT_VIEWS, the parameter stays in the query, and the
+    report rejects it as unknown.
     """
 
-    async_report = None  # the key of the view in api.report.jobs.runner.REPORT_VIEWS
-
-    @staticmethod
-    def _get_async_values(request):
+    def _get_async_values(self, request):
         """Return the values of the async parameter. An empty list means a normal synchronous request."""
         values = request.query_params.getlist(ASYNC_PARAM)
-        if values and is_async_report_jobs_enabled(request.user.customer.schema_name):
+        if values and runner.get_report_key(self) and is_async_report_jobs_enabled(request.user.customer.schema_name):
             return values
         return []
 
     def get_throttles(self):
-        """Skip the tag query throttle for jobs.
+        """Skip the OpenShift tag query throttle for jobs.
 
         It allows one heavy query in 12 hours and would reject a repeated request for an existing job. The
-        limits of the jobs protect the database instead.
+        limits of the jobs protect the database instead. The AWS throttle still applies, because some scripts send
+        thousands of heavy AWS tag queries, which would occupy the workers permanently.
         """
         throttles = super().get_throttles()
         if self._get_async_values(self.request) == ["true"]:
             throttles = [throttle for throttle in throttles if not isinstance(throttle, OcpTagQueryThrottle)]
         return throttles
 
-    def get(self, request, **kwargs):
-        """Return the report, or create a job for it."""
+    def get_async_response(self, request, **kwargs):
+        """Create a job and return the response, or return None when the report must run now."""
         values = self._get_async_values(request)
         if not values:
-            return super().get(request, **kwargs)
+            return None
         if values not in (["true"], ["false"]):
             raise ValidationError({ASYNC_PARAM: "The value must be true or false."})
         _remove_async_param(request)
         if values == ["false"]:
-            return super().get(request, **kwargs)
+            return None
         response = self._submit(request, **kwargs)
         patch_cache_control(response, private=True, no_store=True)
         return response
@@ -146,7 +146,7 @@ class AsyncReportMixin:
             org_id=user.customer.org_id,
             username=user.username,
             schema_name=user.customer.schema_name,
-            report=self.async_report,
+            report=runner.get_report_key(self),
             path=request.path,
             query=request.query_params.urlencode(),
             is_admin=_has_admin_access(user),

@@ -1,6 +1,6 @@
 # Async report jobs
 
-API clients add `async=true` to an OpenShift report request to run it as a job in a Celery worker. The gateway ends
+API clients add `async=true` to a report request to run it as a job in a Celery worker. The gateway ends
 synchronous requests after about 30 seconds; a job may run for five minutes by default. The client side is described in
 [`docs/async-reports.md`](../async-reports.md) and in the [OpenAPI specification](../specs/openapi.json).
 
@@ -39,8 +39,9 @@ sequenceDiagram
 | [`api/tasks.py`](../../koku/api/tasks.py) | Celery tasks |
 | [`koku/async_report_settings.py`](../../koku/koku/async_report_settings.py) | Reads and validates the limits |
 
-To support another report, add `AsyncReportMixin` and `async_report` to its view, add the view to `REPORT_VIEWS` in
-`runner.py`, and update the OpenAPI specification.
+`ReportView` contains the mixin, and `REPORT_VIEWS` in `runner.py` lists the views that support jobs. To support a new
+report, add its view to this list and update the OpenAPI specification. Checks in the `get` method of a view, such as
+the feature flag of the GPU reports, run before a job is created. The worker calls `get_report` and does not repeat them.
 
 ## Job states
 
@@ -118,7 +119,9 @@ Each worker pod runs one job at a time. To run more jobs, raise `ASYNC_REPORT_MA
 of the worker (one hour).
 
 `OcpTagQueryThrottle` does not apply to async submissions: it would reject a repeated request for an existing job. The
-general OpenShift report rate limits do apply.
+general OpenShift report rate limits do apply. `AwsTagQueryThrottle` also applies: some scripts send thousands of heavy
+AWS tag queries, and without the throttle they would occupy the workers permanently. An allowed query still benefits,
+because it can finish as a job.
 
 ## Monitoring
 

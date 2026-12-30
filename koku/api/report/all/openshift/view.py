@@ -10,7 +10,6 @@ from api.common.throttling import OcpTagQueryThrottle
 from api.models import Provider
 from api.report.all.openshift.query_handler import OCPAllReportQueryHandler
 from api.report.all.openshift.serializers import OCPAllQueryParamSerializer
-from api.report.jobs.views import AsyncReportMixin
 from api.report.view import ReportView
 
 
@@ -25,10 +24,9 @@ class OCPAllView(ReportView):
     tag_providers = [Provider.PROVIDER_AWS, Provider.PROVIDER_AZURE, Provider.PROVIDER_GCP, Provider.PROVIDER_OCP]
 
 
-class OCPAllCostView(AsyncReportMixin, OCPAllView):
+class OCPAllCostView(OCPAllView):
     """Get OpenShift on All Infrastructure cost usage data."""
 
-    async_report = "openshift-all-costs"
     report = "costs"
 
 
@@ -38,8 +36,7 @@ class OCPAllStorageView(OCPAllView):
     report = "storage"
 
 
-class OCPAllInstanceTypeView(AsyncReportMixin, OCPAllView):
+class OCPAllInstanceTypeView(OCPAllView):
     """Get OpenShift on All Infrastructure instance usage data."""
 
-    async_report = "openshift-all-instance-types"
     report = "instance_type"

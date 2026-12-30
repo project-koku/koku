@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
+from django.core.cache.backends.locmem import LocMemCache
 from django.db import connection
 from django.db import OperationalError
 from django.test import override_settings
@@ -27,6 +28,9 @@ from api.report.jobs import runner
 from api.report.jobs import service
 from api.report.jobs.models import ReportJob
 from api.report.jobs.models import ReportJobResult
+from api.report.view import ReportView
+from api.urls import get_saas_only_urlpatterns
+from api.urls import get_shared_urlpatterns
 from masu.processor import is_async_report_jobs_enabled
 
 COMPUTE = reverse("reports-openshift-cpu")
@@ -36,6 +40,7 @@ ALL_COSTS = reverse("reports-openshift-all-costs")
 ALL_INSTANCE_TYPES = reverse("reports-openshift-all-instance-type")
 ASYNC_REPORTS = (COMPUTE, COSTS, MEMORY, ALL_COSTS, ALL_INSTANCE_TYPES)
 VOLUMES = reverse("reports-openshift-volume")
+GPU = reverse("reports-openshift-gpu")
 MAX_BYTES = 10 * 1024 * 1024
 Status = ReportJob.Status
 
@@ -93,6 +98,11 @@ class ReportJobTestCase(IamTestCase):
             setattr(row, field, getattr(row, field) + timedelta(seconds=seconds))
         row.save()
         return row
+
+
+if not settings.ONPREM:
+    AWS_COSTS = reverse("reports-aws-costs")
+    EC2 = reverse("reports-aws-ec2-compute")
 
 
 @skipIf(settings.ONPREM, "Report jobs are SaaS-only")
@@ -177,8 +187,12 @@ class SubmitTest(ReportJobTestCase):
         actual = self.get(f"{COMPUTE}?{query}&async=true")
         self.assertEqual((actual.status_code, actual.json()), (expected.status_code, expected.json()))
 
+    def test_tag_endpoints_reject_the_parameter(self):
+        self.assertEqual(self.get(f"{reverse('openshift-tags')}?async=true").status_code, 400)
+
     def test_flag_off_and_unsupported_report_reject_the_parameter(self):
-        self.assertEqual(self.get(f"{VOLUMES}?async=true").status_code, 400)
+        with patch.dict("api.report.jobs.runner.REPORT_KEYS", {"api.report.ocp.view.OCPVolumeView": None}):
+            self.assertEqual(self.get(f"{VOLUMES}?async=true").status_code, 400)
         self.flag.return_value = False
         for url in ASYNC_REPORTS:
             with self.subTest(url=url):
@@ -210,6 +224,26 @@ class SubmitTest(ReportJobTestCase):
             throttle.reset_mock()
             self.submit()
             throttle.assert_not_called()
+
+    def test_aws_tag_throttle_applies_to_jobs(self):
+        query = "filter[time_scope_units]=month&filter[time_scope_value]=-1&filter[tag:app]=x"
+        local_cache = LocMemCache("aws-tag-throttle", {})
+        self.addCleanup(local_cache.clear)
+        with (
+            patch("api.common.throttling.is_feature_flag_enabled_by_schema", return_value=True),
+            patch("api.common.throttling.AwsTagQueryThrottle.cache", local_cache),
+        ):
+            self.submit(query, AWS_COSTS)
+            response = self.get(f"{AWS_COSTS}?{query}&async=true")
+        self.assertEqual(response.status_code, 429)
+        self.assertGreater(int(response["Retry-After"]), 3600)
+
+    def test_checks_of_a_view_run_before_a_job_is_created(self):
+        with patch("api.report.ocp.view.is_feature_flag_enabled_by_schema", return_value=False):
+            self.assertEqual(self.get(f"{GPU}?async=true").status_code, 403)
+        with patch("api.report.aws.view.is_feature_cost_4403_ec2_compute_cost_enabled", return_value=False):
+            self.assertEqual(self.get(f"{EC2}?async=true").status_code, 404)
+        self.assertFalse(ReportJob.objects.exists())
 
 
 @skipIf(settings.ONPREM, "Report jobs are SaaS-only")
@@ -295,6 +329,45 @@ class WorkerTest(ReportJobTestCase):
                         self.assertEqual(actual["Content-Type"], "application/json")
                         self.assertEqual(json.loads(actual.content), json.loads(expected.content))
                         self.assertNotIn("async", json.dumps(actual.json()["links"]))
+
+    @override_settings(**RELAXED)
+    def test_every_report_runs_as_a_job(self):
+        """All report routes support jobs and return the synchronous result."""
+        params = {
+            "OCPMigProfilesView": "filter[gpu_vendor]=nvidia&filter[gpu_model]=A100&filter[node]=node",
+            "OCPReportVirtualMachinesView": "filter[time_scope_value]=-1",
+        }
+        views = {}
+        for pattern in get_saas_only_urlpatterns() + get_shared_urlpatterns():
+            view_class = getattr(pattern.callback, "view_class", None) or getattr(pattern.callback, "cls", None)
+            if str(pattern.pattern).startswith("reports/") and issubclass(view_class or object, ReportView):
+                views[f"{view_class.__module__}.{view_class.__qualname__}"] = (view_class, reverse(pattern.name))
+        self.assertEqual(set(views), set(runner.REPORT_KEYS))
+
+        for path, (view_class, url) in views.items():
+            with self.subTest(view=path):
+                query = params.get(view_class.__name__, "")
+                expected = self.get(f"{url}?{query}")
+                self.assertEqual(expected.status_code, 200, expected.content)
+                job = self.submit(query, url)
+                self.assertEqual(self.run_job(job), "succeeded")
+                actual = self.get(f"{job['status_url']}result/")
+                self.assertEqual(actual.json(), expected.json())
+
+    @override_settings(**RELAXED)
+    def test_restricted_cloud_user_gets_only_permitted_data(self):
+        cases = (
+            (AWS_COSTS, "group_by[account]=*", {"aws.account": {"read": ["9999999999999"]}}),
+            (AWS_COSTS, "group_by[org_unit_id]=R_001", {"aws.organizational_unit": {"read": ["R_001"]}}),
+        )
+        for url, query, access in cases:
+            with self.subTest(access=access):
+                fetch = RbacPermissions(access)(lambda url: self.get(url))
+                expected = fetch(f"{url}?{query}")
+                self.assertEqual(expected.status_code, 200, expected.content)
+                job = fetch(f"{url}?{query}&async=true").json()
+                self.assertEqual(self.run_job(job), "succeeded")
+                self.assertEqual(fetch(f"{job['status_url']}result/").json(), expected.json())
 
     def test_restricted_user_gets_only_permitted_data(self):
         access = {"openshift.cluster": {"read": ["OCP-on-AWS"]}}

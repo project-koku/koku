@@ -65,7 +65,7 @@ def is_currency_discovery_optimization_enabled(schema: str) -> bool:
 
 
 def is_async_report_jobs_enabled(schema: str) -> bool:
-    """Allow API clients to run OpenShift reports as async jobs (SaaS only)."""
+    """Allow API clients to run reports as async jobs (SaaS only)."""
     return not settings.ONPREM and is_feature_flag_enabled_by_schema(schema, ASYNC_REPORT_JOBS_FLAG, dev_fallback=True)
 
 

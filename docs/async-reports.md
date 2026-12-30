@@ -1,18 +1,19 @@
-# Async OpenShift reports
+# Async reports
 
-Some OpenShift reports take longer than the 30 seconds that the API gateway allows, and the request ends with a
+Some reports take longer than the 30 seconds that the API gateway allows, and the request ends with a
 timeout. Add `async=true` to run such a report as a job. The API answers immediately with a job URL, and your client
 downloads the result when it is ready.
 
 Async jobs must be enabled for your organization. Otherwise the API rejects the parameter with `400`.
 
-Supported reports, relative to `/api/cost-management/v1/`:
+All cost and usage reports support it. Their paths begin with one of these, relative to `/api/cost-management/v1/`:
 
-- `reports/openshift/compute/`
-- `reports/openshift/memory/`
-- `reports/openshift/costs/`
-- `reports/openshift/infrastructures/all/costs/`
-- `reports/openshift/infrastructures/all/instance-types/`
+- `reports/openshift/`, including `reports/openshift/infrastructures/`
+- `reports/aws/`
+- `reports/azure/`
+- `reports/gcp/`
+
+Tags, forecasts, resource types, and all other endpoints do not support it.
 
 Authentication, permissions, and all other query parameters are the same as for the normal request. The result is the
 same JSON as well. CSV is not supported.
@@ -133,7 +134,10 @@ No job was created. Retry with **exponential backoff and a maximum delay**:
 4. Stop after a total time that suits your client, for example one hour, and report an error.
 5. For `result_limit_reached`, first download or delete finished results.
 
-A `429` without a `code` comes from the general rate limit of report requests. Handle it in the same way.
+A `429` without a `code` comes from the general rate limits of report requests. Handle it in the same way. For AWS
+reports it can also mean the limit of one heavy tag query in 12 hours: a query with a tag filter or tag grouping that
+covers whole months. `Retry-After` is then up to 12 hours, and a repeated request does not return the existing job, so
+keep the job URL.
 Do not retry `400`, `403`, `404`, or `406`, because the same request will fail again.
 
 ## Python example

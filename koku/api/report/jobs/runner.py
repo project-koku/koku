@@ -28,12 +28,44 @@ LOG = logging.getLogger(__name__)
 
 # Reports that support async jobs. The keys are stored in jobs and used as metric labels.
 REPORT_VIEWS = {
+    "aws-costs": "api.report.aws.view.AWSCostView",
+    "aws-ec2-compute": "api.report.aws.view.AWSEC2ComputeView",
+    "aws-instance-types": "api.report.aws.view.AWSInstanceTypeView",
+    "aws-storage": "api.report.aws.view.AWSStorageView",
+    "azure-costs": "api.report.azure.view.AzureCostView",
+    "azure-instance-types": "api.report.azure.view.AzureInstanceTypeView",
+    "azure-storage": "api.report.azure.view.AzureStorageView",
+    "gcp-costs": "api.report.gcp.view.GCPCostView",
+    "gcp-instance-types": "api.report.gcp.view.GCPInstanceTypeView",
+    "gcp-storage": "api.report.gcp.view.GCPStorageView",
     "openshift-compute": "api.report.ocp.view.OCPCpuView",
     "openshift-costs": "api.report.ocp.view.OCPCostView",
+    "openshift-gpu": "api.report.ocp.view.OCPGpuView",
+    "openshift-gpu-mig-profiles": "api.report.ocp.view.OCPMigProfilesView",
     "openshift-memory": "api.report.ocp.view.OCPMemoryView",
+    "openshift-network": "api.report.ocp.view.OCPNetworkView",
+    "openshift-virtual-machines": "api.report.ocp.view.OCPReportVirtualMachinesView",
+    "openshift-volumes": "api.report.ocp.view.OCPVolumeView",
     "openshift-all-costs": "api.report.all.openshift.view.OCPAllCostView",
     "openshift-all-instance-types": "api.report.all.openshift.view.OCPAllInstanceTypeView",
+    "openshift-all-storage": "api.report.all.openshift.view.OCPAllStorageView",
+    "openshift-aws-costs": "api.report.aws.openshift.view.OCPAWSCostView",
+    "openshift-aws-instance-types": "api.report.aws.openshift.view.OCPAWSInstanceTypeView",
+    "openshift-aws-storage": "api.report.aws.openshift.view.OCPAWSStorageView",
+    "openshift-azure-costs": "api.report.azure.openshift.view.OCPAzureCostView",
+    "openshift-azure-instance-types": "api.report.azure.openshift.view.OCPAzureInstanceTypeView",
+    "openshift-azure-storage": "api.report.azure.openshift.view.OCPAzureStorageView",
+    "openshift-gcp-costs": "api.report.gcp.openshift.view.OCPGCPCostView",
+    "openshift-gcp-instance-types": "api.report.gcp.openshift.view.OCPGCPInstanceTypeView",
+    "openshift-gcp-storage": "api.report.gcp.openshift.view.OCPGCPStorageView",
 }
+REPORT_KEYS = {path: key for key, path in REPORT_VIEWS.items()}
+
+
+def get_report_key(view):
+    """Return the key of a report view, or None when it does not support jobs."""
+    view_class = type(view)
+    return REPORT_KEYS.get(f"{view_class.__module__}.{view_class.__qualname__}")
 
 
 class RunTimeExceeded(Exception):
@@ -96,13 +128,16 @@ def render_report(job):
     request = view.initialize_request(http_request)
     request.user = http_request.user
     view.request = request
+    # Paginators and query handlers read the negotiated format from the request.
+    request.accepted_renderer = JSONRenderer()
+    request.accepted_media_type = JSONRenderer.media_type
 
     with schema_context(job.schema_name):
         response = view.get_report(request)
     if response.status_code != status.HTTP_200_OK:
         raise ValueError(f"The report returned status {response.status_code}")
-    response.accepted_renderer = JSONRenderer()
-    response.accepted_media_type = JSONRenderer.media_type
+    response.accepted_renderer = request.accepted_renderer
+    response.accepted_media_type = request.accepted_media_type
     response.renderer_context = {"view": view, "request": request}
     return response.render().content
 

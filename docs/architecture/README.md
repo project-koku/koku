@@ -172,7 +172,7 @@ Output: proposed new/changed markdown files only (no application code unless ask
 |----------|---------|
 | [`sources-and-data-ingestion.md`](sources-and-data-ingestion.md) | Platform Sources, Kafka listener, provider creation, ingestion triggers |
 | [`celery-tasks.md`](celery-tasks.md) | Task inventory, queues, workflows, Beat schedules |
-| [`async-report-jobs.md`](async-report-jobs.md) | OpenShift reports as async jobs (`async=true`): job states, limits, databases, monitoring |
+| [`async-report-jobs.md`](async-report-jobs.md) | Reports as async jobs (`async=true`): job states, limits, databases, monitoring |
 | [`cost-models.md`](cost-models.md) | Cost model JSON, metrics, distribution, OCP updater and SQL stages |
 | [`api-serializers-provider-maps.md`](api-serializers-provider-maps.md) | Report API patterns, provider maps, query handlers |
 | [`api-settings-endpoints.md`](api-settings-endpoints.md) | Settings-related API surface |

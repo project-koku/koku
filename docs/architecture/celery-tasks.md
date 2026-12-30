@@ -735,7 +735,7 @@ See [`async-report-jobs.md`](async-report-jobs.md).
 
 **Queue**: `report_jobs` (consumed by `worker-report-jobs`, which reads report data from the read replica)
 
-**Description**: Runs one OpenShift report that an API client requested with `async=true`, and stores the JSON result.
+**Description**: Runs one report that an API client requested with `async=true`, and stores the JSON result.
 
 **Key Parameters**:
 - `job_id` - ID of the `ReportJob`

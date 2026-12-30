@@ -11,7 +11,6 @@ from api.common.throttling import OcpReportQueryThrottle
 from api.common.throttling import OcpReportQueryTightenThrottle
 from api.common.throttling import OcpTagQueryThrottle
 from api.models import Provider
-from api.report.jobs.views import AsyncReportMixin
 from api.report.ocp.query_handler import OCPReportQueryHandler
 from api.report.ocp.serializers import OCPCostQueryParamSerializer
 from api.report.ocp.serializers import OCPGpuQueryParamSerializer
@@ -34,24 +33,21 @@ class OCPView(ReportView):
     tag_providers = [Provider.PROVIDER_OCP]
 
 
-class OCPMemoryView(AsyncReportMixin, OCPView):
+class OCPMemoryView(OCPView):
     """Get OpenShift memory usage data."""
 
-    async_report = "openshift-memory"
     report = "memory"
 
 
-class OCPCpuView(AsyncReportMixin, OCPView):
+class OCPCpuView(OCPView):
     """Get OpenShift compute usage data."""
 
-    async_report = "openshift-compute"
     report = "cpu"
 
 
-class OCPCostView(AsyncReportMixin, OCPView):
+class OCPCostView(OCPView):
     """Get OpenShift cost data."""
 
-    async_report = "openshift-costs"
     report = "costs"
     serializer = OCPCostQueryParamSerializer
 
