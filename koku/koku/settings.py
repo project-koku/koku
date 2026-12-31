@@ -30,7 +30,6 @@ from corsheaders.defaults import default_headers
 from . import database
 from . import sentry  # noqa: F401
 from .async_report_settings import load_async_report_settings
-from .async_report_settings import read_tag_query_rate
 from .configurator import CONFIGURATOR
 from .env import ENVIRONMENT
 
@@ -244,10 +243,6 @@ CACHE_MIDDLEWARE_SECONDS = ENVIRONMENT.get_value("CACHE_TIMEOUT", default=3600)
 # OCP report API throttles (req/min per schema). Tunable via app-interface / clowdapp.
 OCP_REPORT_THROTTLE_RATE = ENVIRONMENT.get_value("OCP_REPORT_THROTTLE_RATE", default="10000/m")
 OCP_REPORT_THROTTLE_TIGHT_RATE = ENVIRONMENT.get_value("OCP_REPORT_THROTTLE_TIGHT_RATE", default="500/m")
-
-# Heavy tag queries per schema, for synchronous reports and for async report jobs. Each has its own Unleash flag.
-TAG_QUERY_THROTTLE_RATE = read_tag_query_rate(ENVIRONMENT, "TAG_QUERY_THROTTLE_RATE", default="1/12h")
-ASYNC_TAG_QUERY_THROTTLE_RATE = read_tag_query_rate(ENVIRONMENT, "ASYNC_TAG_QUERY_THROTTLE_RATE", default="1/1h")
 
 # Ingress reports POST throttle (req/min per schema). Tunable via app-interface / clowdapp.
 INGRESS_REPORTS_POST_THROTTLE_RATE = ENVIRONMENT.get_value("INGRESS_REPORTS_POST_THROTTLE_RATE", default="20/m")

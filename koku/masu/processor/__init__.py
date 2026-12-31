@@ -60,6 +60,14 @@ def is_feature_flag_enabled_by_schema(schema, feature_flag, dev_fallback=False):
         return UNLEASH_CLIENT.is_enabled(feature_flag, context)
 
 
+def get_feature_flag_value_by_schema(schema, feature_flag):
+    """Return the value (variant payload) of an enabled feature flag, or None when it has no value."""
+    variant = UNLEASH_CLIENT.get_variant(feature_flag, {"schema": schema})
+    if not variant.get("enabled"):
+        return None
+    return (variant.get("payload") or {}).get("value")
+
+
 def is_currency_discovery_optimization_enabled(schema: str) -> bool:
     """Keep this rollout OFF unless explicitly enabled, including development."""
     return is_feature_flag_enabled_by_schema(schema, CURRENCY_DISCOVERY_OPTIMIZATION_FLAG, dev_fallback=False)

@@ -68,6 +68,10 @@ class MockUnleashClient:
             return fallback_function(feature_name, merged_context)
         return False
 
+    def get_variant(self, feature_name: str, context: dict = None):
+        """Return the variant of a flag that has no value."""
+        return {"name": "disabled", "enabled": False, "feature_enabled": False}
+
     def destroy(self):
         """No-op destroy."""
         pass

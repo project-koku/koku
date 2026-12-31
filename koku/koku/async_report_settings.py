@@ -2,13 +2,12 @@
 # Copyright 2026 Red Hat Inc.
 # SPDX-License-Identifier: Apache-2.0
 #
-"""Limits of the async report jobs and of heavy tag queries, read from environment variables."""
+"""Limits of the async report jobs, read from environment variables."""
 import re
 
 from django.core.exceptions import ImproperlyConfigured
 
 RATE_PATTERN = re.compile(r"^(\d+)/([smhd])$")
-TAG_QUERY_RATE_PATTERN = re.compile(r"^[1-9]\d*/[1-9]\d*[smhd]$")
 RATE_PERIOD_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 DEFAULTS = {
@@ -43,14 +42,6 @@ def parse_submit_rate(rate):
     if not match or int(match.group(1)) < 1:
         raise ImproperlyConfigured(f"ASYNC_REPORT_SUBMIT_RATE must look like 6/m (s, m, h or d), got {rate!r}")
     return int(match.group(1)), RATE_PERIOD_SECONDS[match.group(2)]
-
-
-def read_tag_query_rate(env, name, default):
-    """Return a rate such as 1/12h. An empty value, as sent by an unset template parameter, means the default."""
-    rate = str(env.get_value(name, default="") or "").strip().lower() or default
-    if not TAG_QUERY_RATE_PATTERN.match(rate):
-        raise ImproperlyConfigured(f"{name} must look like 1/12h (s, m, h or d), got {rate!r}")
-    return rate
 
 
 def load_async_report_settings(env):

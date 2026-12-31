@@ -452,12 +452,6 @@ parameters:
   displayName: OCP report tighten throttle rate
   name: OCP_REPORT_THROTTLE_TIGHT_RATE
   value: "500/m"
-- description: Heavy tag queries per schema for synchronous reports (for example 1/12h) when cost-management.backend.rate-limit-tag-queries is enabled for the schema
-  name: TAG_QUERY_THROTTLE_RATE
-  value: "1/12h"
-- description: Heavy tag queries per schema for async report jobs (for example 1/1h) when cost-management.backend.rate-limit-tag-queries-async is enabled for the schema
-  name: ASYNC_TAG_QUERY_THROTTLE_RATE
-  value: "1/1h"
 - description: Seconds an async report job may run
   name: ASYNC_REPORT_MAX_RUN_SECONDS
   value: "300"

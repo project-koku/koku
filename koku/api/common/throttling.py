@@ -12,6 +12,7 @@ from rest_framework.throttling import SimpleRateThrottle
 
 from api.report.constants import TIME_SCOPE_UNITS_MONTHLY
 from api.report.constants import TIME_SCOPE_VALUES_MONTHLY
+from masu.processor import get_feature_flag_value_by_schema
 from masu.processor import is_feature_flag_enabled_by_schema
 from masu.processor import OCP_INGRESS_POST_RATE_LIMIT_FLAG
 from masu.processor import OCP_REPORT_RATE_LIMIT_FLAG
@@ -25,21 +26,31 @@ class BaseTagQueryThrottle(SimpleRateThrottle):
     """
     Base throttle for tag-based report queries with a large time/date scope.
 
-    Synchronous reports and async report jobs have separate rates, Unleash flags, and counters.
+    Synchronous reports and async report jobs have separate Unleash flags, rates, and counters. The value of
+    the flag sets the rate, for example 5/1h. A flag without a value uses the default rate.
     """
+
+    rate = "1/12h"
+    job_rate = "1/1h"
+    RATE_PATTERN = re.compile(r"^[1-9]\d*/[1-9]\d*[smhd]$")
 
     cache_key_label = ""  # Subclass sets e.g. "aws" for "tag_query_throttle:aws:{schema}"
     for_jobs = False
 
-    def get_rate(self):
-        """Return the configured rate, so that app-interface can tune it without a code change."""
-        return settings.ASYNC_TAG_QUERY_THROTTLE_RATE if self.for_jobs else settings.TAG_QUERY_THROTTLE_RATE
-
     def use_job_limits(self):
         """Apply the limits of async report jobs instead of those of synchronous reports."""
         self.for_jobs = True
-        self.rate = self.get_rate()
-        self.num_requests, self.duration = self.parse_rate(self.rate)
+
+    def _load_rate(self, schema_name, flag):
+        """Set the rate from the value of the flag, or the default without a valid value."""
+        default = self.job_rate if self.for_jobs else type(self).rate
+        value = get_feature_flag_value_by_schema(schema_name, flag)
+        rate = str(value or "").strip().lower() or default
+        if not self.RATE_PATTERN.match(rate):
+            LOG.warning("Invalid rate %r in flag %s for %s. Using %s.", value, flag, schema_name, default)
+            rate = default
+        self.rate = rate
+        self.num_requests, self.duration = self.parse_rate(rate)
 
     def parse_rate(self, rate):
         """Parse rate string; supports 43200s and 12h."""
@@ -65,6 +76,7 @@ class BaseTagQueryThrottle(SimpleRateThrottle):
         if not is_feature_flag_enabled_by_schema(schema_name, flag):
             return None
 
+        self._load_rate(schema_name, flag)
         cache_key = self._build_cache_key(schema_name)
         LOG.debug("Tag query throttle check: %s", cache_key)
         return cache_key

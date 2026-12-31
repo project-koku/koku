@@ -125,17 +125,69 @@ of the worker (one hour).
 
 The general OpenShift report rate limits apply to async submissions too.
 
-Heavy tag queries (OpenShift and AWS) have separate limits for synchronous reports and jobs, each with its own counter
-per customer:
+Heavy tag queries can have an additional limit, which is set with [feature flags](#feature-flags). It is checked before
+the search for an existing job, so repeated requests also count and can be rejected.
 
-| | Synchronous reports | Jobs |
+## Feature flags
+
+| Flag | On for a customer | Value |
 | --- | --- | --- |
-| Unleash flag, takes effect without a restart | `cost-management.backend.rate-limit-tag-queries` | `cost-management.backend.rate-limit-tag-queries-async` |
-| Rate, read at startup | `TAG_QUERY_THROTTLE_RATE` (`1/12h`) | `ASYNC_TAG_QUERY_THROTTLE_RATE` (`1/1h`) |
+| `cost-management.backend.async-report-jobs` | Reports accept `async=true` | None |
+| `cost-management.backend.rate-limit-tag-queries` | Limits heavy tag queries of synchronous reports | Rate, `1/12h` without a value |
+| `cost-management.backend.rate-limit-tag-queries-async` | Limits heavy tag queries of jobs | Rate, `1/1h` without a value |
 
-Without the flag for the customer, only the job limits above apply. The throttle runs before the search for an existing
-job, so it also counts and rejects repeated requests. Enable the async flag for customers whose scripts send so many
-heavy tag queries that they would occupy the workers permanently.
+A heavy tag query is an OpenShift report grouped by tag over 31 days or more, or an AWS report with a tag filter or tag
+grouping over whole months. Synchronous reports and jobs, and OpenShift and AWS, have separate counters per customer.
+
+### Turn a flag on
+
+Use Unleash as described in [`unleash-flags.md`](../agent/unleash-flags.md#unleash-ui-backend--permission-based-rollout):
+
+1. Create the flag with the exact name if it does not exist.
+2. Add a gradual rollout strategy with rollout 100% and stickiness `schema`.
+3. Add a constraint: `schema` `IN`, followed by the schema names of the customers.
+4. Save the strategy and enable the flag in the environment.
+
+### Set a rate
+
+1. Edit the strategy that contains the customer.
+2. In the **Variants** section, click **Add variant** and enter any name, for example `rate`.
+3. Select the payload type `string` and enter the rate as the value, for example `5/1h`.
+4. Keep exactly one variant, and save the strategy.
+
+The rate is `<queries>/<number><unit>` with the unit `s`, `m`, `h`, or `d`. Both numbers must be at least 1: `5/1h` is
+valid; `5/h` and `0/1h` are not. An invalid value is logged as `Invalid rate`, and the rate without a value applies.
+
+For customers with different rates, add one strategy per rate, and list each schema in only one of them:
+
+```json
+"strategies": [
+  {
+    "name": "flexibleRollout",
+    "parameters": {"rollout": "100", "stickiness": "schema", "groupId": "cost-management.backend.rate-limit-tag-queries-async"},
+    "constraints": [{"contextName": "schema", "operator": "IN", "values": ["org1234567"]}],
+    "variants": [{"name": "rate", "weight": 1000, "stickiness": "schema", "payload": {"type": "string", "value": "5/1h"}}]
+  },
+  {
+    "name": "flexibleRollout",
+    "parameters": {"rollout": "100", "stickiness": "schema", "groupId": "cost-management.backend.rate-limit-tag-queries-async"},
+    "constraints": [{"contextName": "schema", "operator": "IN", "values": ["org7654321"]}],
+    "variants": []
+  }
+]
+```
+
+Here `org1234567` may run five heavy tag jobs per hour, and `org7654321` one per hour.
+
+- To return to the rate without a value, remove the variant. To remove the limit, remove the schema from the strategy.
+- Changes take effect without a restart, when the pods next refresh their flags (every 15 seconds by default).
+- To check what a customer gets, use the Unleash playground with the context `schema=<schema name>`.
+
+### Enable async reports for a customer
+
+1. If the customer is in `rate-limit-tag-queries`, first add it to `rate-limit-tag-queries-async`. Otherwise its scripts
+   can send heavy tag queries as jobs without a tag limit and occupy the workers.
+2. Add the customer to `async-report-jobs`.
 
 ## Monitoring
 

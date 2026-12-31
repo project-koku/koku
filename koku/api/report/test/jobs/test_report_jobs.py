@@ -243,7 +243,6 @@ class SubmitTest(ReportJobTestCase):
                     patch(
                         "api.common.throttling.BaseTagQueryThrottle.cache", LocMemCache("tag-throttle", {})
                     ) as cache,
-                    override_settings(TAG_QUERY_THROTTLE_RATE="1/2h", ASYNC_TAG_QUERY_THROTTLE_RATE="1/6h"),
                 ):
                     cache.clear()
                     self.addCleanup(cache.clear)
@@ -251,9 +250,9 @@ class SubmitTest(ReportJobTestCase):
                     jobs = [self.get(f"{url}?{query}&async=true") for _ in range(2)]
                     self.assertEqual([response.status_code for response in sync + jobs], statuses)
                     if sync[1].status_code == 429:
-                        self.assertAlmostEqual(int(sync[1]["Retry-After"]), 2 * 3600, delta=60)
+                        self.assertAlmostEqual(int(sync[1]["Retry-After"]), 12 * 3600, delta=60)
                     if jobs[1].status_code == 429:
-                        self.assertAlmostEqual(int(jobs[1]["Retry-After"]), 6 * 3600, delta=60)
+                        self.assertAlmostEqual(int(jobs[1]["Retry-After"]), 3600, delta=60)
 
     def test_checks_of_a_view_run_before_a_job_is_created(self):
         with patch("api.report.ocp.view.is_feature_flag_enabled_by_schema", return_value=False):
