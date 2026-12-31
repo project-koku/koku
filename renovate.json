@@ -10,6 +10,12 @@
             "on Tuesday after 3am and before 10am"
         ]
     },
+    "pip_requirements": {
+        "managerFilePatterns": [
+            "requirements-build-1.txt",
+            "requirements-build-2.txt"
+        ]
+    },
     "packageRules": [
         {
             "matchManagers": [
@@ -25,18 +31,30 @@
             "matchManagers": [
                 "pipenv"
             ],
+            "matchFileNames": [
+                "Pipfile"
+            ],
+            "addLabels": [
+                "dependencies",
+                "full-run-smoke-tests",
+                "require-on-prem-pr-check"
+            ]
+        },
+        {
+            "description": "Pause Pipenv lockfile maintenance because it also requires regenerating requirements-onprem.txt.",
+            "matchManagers": [
+                "pipenv"
+            ],
             "matchUpdateTypes": [
                 "lockFileMaintenance"
             ],
+            "enabled": false,
+            "branchTopic": "pipenv-lock-file-maintenance",
             "automerge": true,
             "automergeType": "pr",
             "platformAutomerge": false,
             "ignoreTests": false,
-            "updateNotScheduled": true,
-            "addLabels": [
-                "full-run-smoke-tests",
-                "dependencies"
-            ]
+            "updateNotScheduled": true
         },
         {
             "matchManagers": [
@@ -49,6 +67,89 @@
                 "pin"
             ],
             "enabled": false
+        },
+        {
+            "description": "The on-prem runtime requirements file is generated from Pipfile.lock.",
+            "matchManagers": [
+                "pip_requirements"
+            ],
+            "matchFileNames": [
+                "requirements-onprem.txt"
+            ],
+            "enabled": false
+        },
+        {
+            "matchManagers": [
+                "pip_requirements"
+            ],
+            "matchFileNames": [
+                "requirements-build.txt",
+                "requirements-build-1.txt",
+                "requirements-build-2.txt"
+            ],
+            "groupName": "On-prem build dependencies",
+            "groupSlug": "onprem-build-dependencies",
+            "separateMajorMinor": false,
+            "addLabels": [
+                "dependencies",
+                "ok-to-skip-smokes",
+                "require-on-prem-pr-check"
+            ]
+        },
+        {
+            "description": "Preserve the SciPy build environment's toolchain overrides.",
+            "matchManagers": [
+                "pip_requirements"
+            ],
+            "matchFileNames": [
+                "requirements-build-1.txt"
+            ],
+            "matchPackageNames": [
+                "cython",
+                "flit-core",
+                "meson-python",
+                "setuptools-scm"
+            ],
+            "enabled": false
+        },
+        {
+            "description": "Preserve the setuptools-scm pin for the python-dateutil build.",
+            "matchManagers": [
+                "pip_requirements"
+            ],
+            "matchFileNames": [
+                "requirements-build-2.txt"
+            ],
+            "matchPackageNames": [
+                "setuptools-scm"
+            ],
+            "enabled": false
+        },
+        {
+            "matchManagers": [
+                "rpm-lockfile"
+            ],
+            "matchFileNames": [
+                "rpms.in.yaml"
+            ],
+            "addLabels": [
+                "dependencies",
+                "ok-to-skip-smokes",
+                "require-on-prem-pr-check"
+            ]
+        },
+        {
+            "matchManagers": [
+                "git-submodules"
+            ],
+            "matchDepNames": [
+                "librdkafka"
+            ],
+            "addLabels": [
+                "dependencies",
+                "ok-to-skip-smokes",
+                "require-on-prem-pr-check"
+            ]
         },
         {
             "matchManagers": [

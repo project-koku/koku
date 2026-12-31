@@ -58,6 +58,13 @@ repos:
         files: ^(Pipfile|Pipfile\.lock|requirements-onprem\.txt)$
         pass_filenames: false
 
+      - id: check-onprem-build-requirements
+        name: Check shared on-prem build pins and hashes
+        entry: python dev/scripts/check_onprem_build_requirements.py
+        language: python
+        files: ^(requirements-build(-[12])?\.txt|dev/scripts/check_onprem_build_requirements\.py)$
+        pass_filenames: false
+
       - id: validate-dashboards
         name: Validate Grafana Dashboards
         description: Ensures dashboard files are valid JSON
