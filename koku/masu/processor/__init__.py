@@ -48,6 +48,7 @@ OCP_TAG_MAPPING_PRE_ANALYZE_FLAG = "cost-management.backend.ocp_tag_mapping_pre_
 OCP_TAG_MAPPING_STATEMENT_TIMEOUT_FLAG = "cost-management.backend.ocp_tag_mapping_statement_timeout"
 SOURCES_CACHE_TRIGGERS_FLAG = "cost-management.backend.sources_cache_triggers"
 TAG_QUERY_RATE_LIMIT_FLAG = "cost-management.backend.rate-limit-tag-queries"
+TAG_QUERY_RATE_LIMIT_ASYNC_FLAG = "cost-management.backend.rate-limit-tag-queries-async"
 
 
 def is_feature_flag_enabled_by_schema(schema, feature_flag, dev_fallback=False):  # pragma: no cover

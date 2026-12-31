@@ -31,7 +31,10 @@ from api.report.jobs.models import ReportJobResult
 from api.report.view import ReportView
 from api.urls import get_saas_only_urlpatterns
 from api.urls import get_shared_urlpatterns
+from api.utils import DateHelper
 from masu.processor import is_async_report_jobs_enabled
+from masu.processor import TAG_QUERY_RATE_LIMIT_ASYNC_FLAG
+from masu.processor import TAG_QUERY_RATE_LIMIT_FLAG
 
 COMPUTE = reverse("reports-openshift-cpu")
 COSTS = reverse("reports-openshift-costs")
@@ -41,6 +44,8 @@ ALL_INSTANCE_TYPES = reverse("reports-openshift-all-instance-type")
 ASYNC_REPORTS = (COMPUTE, COSTS, MEMORY, ALL_COSTS, ALL_INSTANCE_TYPES)
 VOLUMES = reverse("reports-openshift-volume")
 GPU = reverse("reports-openshift-gpu")
+TODAY = DateHelper().today.date()
+LAST_MONTH_START = DateHelper().last_month_start.date()
 MAX_BYTES = 10 * 1024 * 1024
 Status = ReportJob.Status
 
@@ -214,29 +219,41 @@ class SubmitTest(ReportJobTestCase):
             service.reconcile()
         self.publish.assert_called_once()
 
-    def test_tag_throttle_does_not_apply_to_jobs(self):
-        throttle_class = "api.common.throttling.OcpTagQueryThrottle"
-        with (
-            patch(f"{throttle_class}.allow_request", return_value=False) as throttle,
-            patch(f"{throttle_class}.wait", return_value=1),
-        ):
-            self.assertEqual(self.get(COMPUTE).status_code, 429)
-            throttle.reset_mock()
-            self.submit()
-            throttle.assert_not_called()
-
-    def test_aws_tag_throttle_applies_to_jobs(self):
-        query = "filter[time_scope_units]=month&filter[time_scope_value]=-1&filter[tag:app]=x"
-        local_cache = LocMemCache("aws-tag-throttle", {})
-        self.addCleanup(local_cache.clear)
-        with (
-            patch("api.common.throttling.is_feature_flag_enabled_by_schema", return_value=True),
-            patch("api.common.throttling.AwsTagQueryThrottle.cache", local_cache),
-        ):
-            self.submit(query, AWS_COSTS)
-            response = self.get(f"{AWS_COSTS}?{query}&async=true")
-        self.assertEqual(response.status_code, 429)
-        self.assertGreater(int(response["Retry-After"]), 3600)
+    def test_tag_query_limits_are_separate_for_reports_and_jobs(self):
+        """Each kind has its own flag, rate, and counter."""
+        cases = (
+            (AWS_COSTS, "filter[time_scope_units]=month&filter[time_scope_value]=-1&filter[tag:app]=x"),
+            (COMPUTE, f"group_by[tag:app]=*&start_date={LAST_MONTH_START}&end_date={TODAY}"),
+        )
+        # flags that are on, then the status of two synchronous requests and two submissions
+        expectations = (
+            (set(), [200, 200, 202, 202]),
+            ({TAG_QUERY_RATE_LIMIT_FLAG}, [200, 429, 202, 202]),
+            ({TAG_QUERY_RATE_LIMIT_ASYNC_FLAG}, [200, 200, 202, 429]),
+            ({TAG_QUERY_RATE_LIMIT_FLAG, TAG_QUERY_RATE_LIMIT_ASYNC_FLAG}, [200, 429, 202, 429]),
+        )
+        for url, query in cases:
+            for flags, statuses in expectations:
+                with (
+                    self.subTest(url=url, flags=flags),
+                    patch(
+                        "api.common.throttling.is_feature_flag_enabled_by_schema",
+                        side_effect=lambda schema, flag, **kwargs: flag in flags,
+                    ),
+                    patch(
+                        "api.common.throttling.BaseTagQueryThrottle.cache", LocMemCache("tag-throttle", {})
+                    ) as cache,
+                    override_settings(TAG_QUERY_THROTTLE_RATE="1/2h", ASYNC_TAG_QUERY_THROTTLE_RATE="1/6h"),
+                ):
+                    cache.clear()
+                    self.addCleanup(cache.clear)
+                    sync = [self.get(f"{url}?{query}") for _ in range(2)]
+                    jobs = [self.get(f"{url}?{query}&async=true") for _ in range(2)]
+                    self.assertEqual([response.status_code for response in sync + jobs], statuses)
+                    if sync[1].status_code == 429:
+                        self.assertAlmostEqual(int(sync[1]["Retry-After"]), 2 * 3600, delta=60)
+                    if jobs[1].status_code == 429:
+                        self.assertAlmostEqual(int(jobs[1]["Retry-After"]), 6 * 3600, delta=60)
 
     def test_checks_of_a_view_run_before_a_job_is_created(self):
         with patch("api.report.ocp.view.is_feature_flag_enabled_by_schema", return_value=False):

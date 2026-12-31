@@ -134,10 +134,10 @@ No job was created. Retry with **exponential backoff and a maximum delay**:
 4. Stop after a total time that suits your client, for example one hour, and report an error.
 5. For `result_limit_reached`, first download or delete finished results.
 
-A `429` without a `code` comes from the general rate limits of report requests. Handle it in the same way. For AWS
-reports it can also mean the limit of one heavy tag query in 12 hours: a query with a tag filter or tag grouping that
-covers whole months. `Retry-After` is then up to 12 hours, and a repeated request does not return the existing job, so
-keep the job URL.
+A `429` without a `code` comes from the general rate limits of report requests. Handle it in the same way. Some customers
+also have a limit for heavy tag queries, for example one job per hour. These are OpenShift or AWS reports with tag
+parameters that cover a month or more. `Retry-After` can then be an hour or more, and a repeated request does not return the
+existing job, so keep the job URL.
 Do not retry `400`, `403`, `404`, or `406`, because the same request will fail again.
 
 ## Python example

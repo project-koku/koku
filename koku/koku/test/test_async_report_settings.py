@@ -12,6 +12,7 @@ from django.core.exceptions import ImproperlyConfigured
 from koku import database
 from koku.async_report_settings import load_async_report_settings
 from koku.async_report_settings import parse_submit_rate
+from koku.async_report_settings import read_tag_query_rate
 from koku.configurator import ClowderConfigurator
 from koku.configurator import EnvConfigurator
 
@@ -56,6 +57,15 @@ class AsyncReportSettingsTest(TestCase):
     def test_submit_rate(self):
         self.assertEqual(parse_submit_rate("6/m"), (6, 60))
         self.assertEqual(parse_submit_rate("100/h"), (100, 3600))
+
+    def test_tag_query_rate(self):
+        for value, expected in ((None, "1/12h"), ("", "1/12h"), ("5/1h", "5/1h"), ("1/43200S", "1/43200s")):
+            with self.subTest(value=value):
+                env = Mock(get_value=Mock(return_value=value))
+                self.assertEqual(read_tag_query_rate(env, "TAG_QUERY_THROTTLE_RATE", "1/12h"), expected)
+        for value in ("1", "0/1h", "1/h", "1/0h", "1/12w"):
+            with self.subTest(value=value), self.assertRaises(ImproperlyConfigured):
+                read_tag_query_rate(Mock(get_value=Mock(return_value=value)), "TAG_QUERY_THROTTLE_RATE", "1/12h")
 
 
 class PrimaryConnectionTest(TestCase):

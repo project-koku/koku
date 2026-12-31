@@ -123,6 +123,10 @@
           value: ${REQUEST_SOFT_TIMEOUT}
         - name: REQUEST_FAULTHANDLER_TIMEOUT
           value: ${REQUEST_FAULTHANDLER_TIMEOUT}
+        - name: TAG_QUERY_THROTTLE_RATE
+          value: ${TAG_QUERY_THROTTLE_RATE}
+        - name: ASYNC_TAG_QUERY_THROTTLE_RATE
+          value: ${ASYNC_TAG_QUERY_THROTTLE_RATE}
         - name: OCP_REPORT_THROTTLE_RATE
           value: ${OCP_REPORT_THROTTLE_RATE}
         - name: OCP_REPORT_THROTTLE_TIGHT_RATE

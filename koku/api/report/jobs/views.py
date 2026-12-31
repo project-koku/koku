@@ -22,7 +22,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api.common.throttling import OcpTagQueryThrottle
+from api.common.throttling import BaseTagQueryThrottle
 from api.query_params import QueryParameters
 from api.report.jobs import runner
 from api.report.jobs import service
@@ -106,15 +106,12 @@ class AsyncReportMixin:
         return []
 
     def get_throttles(self):
-        """Skip the OpenShift tag query throttle for jobs.
-
-        It allows one heavy query in 12 hours and would reject a repeated request for an existing job. The
-        limits of the jobs protect the database instead. The AWS throttle still applies, because some scripts send
-        thousands of heavy AWS tag queries, which would occupy the workers permanently.
-        """
+        """Apply the separate tag query limits of jobs when the request creates a job."""
         throttles = super().get_throttles()
         if self._get_async_values(self.request) == ["true"]:
-            throttles = [throttle for throttle in throttles if not isinstance(throttle, OcpTagQueryThrottle)]
+            for throttle in throttles:
+                if isinstance(throttle, BaseTagQueryThrottle):
+                    throttle.use_job_limits()
         return throttles
 
     def get_async_response(self, request, **kwargs):

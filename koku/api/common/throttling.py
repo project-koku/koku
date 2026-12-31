@@ -15,6 +15,7 @@ from api.report.constants import TIME_SCOPE_VALUES_MONTHLY
 from masu.processor import is_feature_flag_enabled_by_schema
 from masu.processor import OCP_INGRESS_POST_RATE_LIMIT_FLAG
 from masu.processor import OCP_REPORT_RATE_LIMIT_FLAG
+from masu.processor import TAG_QUERY_RATE_LIMIT_ASYNC_FLAG
 from masu.processor import TAG_QUERY_RATE_LIMIT_FLAG
 
 LOG = logging.getLogger(__name__)
@@ -22,10 +23,23 @@ LOG = logging.getLogger(__name__)
 
 class BaseTagQueryThrottle(SimpleRateThrottle):
     """
-    Base throttle for tag-based report queries with a large time/date scope."""
+    Base throttle for tag-based report queries with a large time/date scope.
 
-    rate = "1/43200s"  # 1 request per 12 hours (43200 seconds)
+    Synchronous reports and async report jobs have separate rates, Unleash flags, and counters.
+    """
+
     cache_key_label = ""  # Subclass sets e.g. "aws" for "tag_query_throttle:aws:{schema}"
+    for_jobs = False
+
+    def get_rate(self):
+        """Return the configured rate, so that app-interface can tune it without a code change."""
+        return settings.ASYNC_TAG_QUERY_THROTTLE_RATE if self.for_jobs else settings.TAG_QUERY_THROTTLE_RATE
+
+    def use_job_limits(self):
+        """Apply the limits of async report jobs instead of those of synchronous reports."""
+        self.for_jobs = True
+        self.rate = self.get_rate()
+        self.num_requests, self.duration = self.parse_rate(self.rate)
 
     def parse_rate(self, rate):
         """Parse rate string; supports 43200s and 12h."""
@@ -47,7 +61,8 @@ class BaseTagQueryThrottle(SimpleRateThrottle):
         if not self._is_heavy_query(request.query_params):
             return None
 
-        if not is_feature_flag_enabled_by_schema(schema_name, TAG_QUERY_RATE_LIMIT_FLAG):
+        flag = TAG_QUERY_RATE_LIMIT_ASYNC_FLAG if self.for_jobs else TAG_QUERY_RATE_LIMIT_FLAG
+        if not is_feature_flag_enabled_by_schema(schema_name, flag):
             return None
 
         cache_key = self._build_cache_key(schema_name)
@@ -100,9 +115,10 @@ class BaseTagQueryThrottle(SimpleRateThrottle):
 
     def _build_cache_key(self, schema_name):
         """Build the throttle cache key for this schema."""
+        prefix = "async_tag_query_throttle" if self.for_jobs else "tag_query_throttle"
         if self.cache_key_label:
-            return f"tag_query_throttle:{self.cache_key_label}:{schema_name}"
-        return f"tag_query_throttle:{schema_name}"
+            return f"{prefix}:{self.cache_key_label}:{schema_name}"
+        return f"{prefix}:{schema_name}"
 
 
 class OcpTagQueryThrottle(BaseTagQueryThrottle):
@@ -110,7 +126,7 @@ class OcpTagQueryThrottle(BaseTagQueryThrottle):
     Throttle large date range tag queries for OCP (OpenShift) reports for flagged customers.
 
     This throttle limits tag group-by queries with date ranges > 30 days
-    to one request per 12 hours for customers flagged via Unleash.
+    for customers flagged via Unleash (one request per 12 hours by default).
 
     Smaller date ranges are always allowed, encouraging customers to
     use more efficient query patterns. Applies only to OCP report views.
@@ -217,8 +233,7 @@ class AwsTagQueryThrottle(BaseTagQueryThrottle):
     """
     Throttle heavy AWS report queries that use tag (filter or group_by) and large time scope.
 
-    Limits such requests to one per 12 hours per schema for customers flagged via
-    the same Unleash flag as OcpTagQueryThrottle (cost-management.backend.rate-limit-tag-queries).
+    Uses the same rates and Unleash flags as OcpTagQueryThrottle, with a separate counter.
     """
 
     scope = "aws_tag_query"

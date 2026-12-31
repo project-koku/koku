@@ -123,10 +123,19 @@ Each worker pod runs one job at a time. To run more jobs, raise `ASYNC_REPORT_MA
 `WORKER_REPORT_JOBS_REPLICAS` together. `ASYNC_REPORT_MAX_RUN_SECONDS` must stay well below the termination grace period
 of the worker (one hour).
 
-`OcpTagQueryThrottle` does not apply to async submissions: it would reject a repeated request for an existing job. The
-general OpenShift report rate limits do apply. `AwsTagQueryThrottle` also applies: some scripts send thousands of heavy
-AWS tag queries, and without the throttle they would occupy the workers permanently. An allowed query still benefits,
-because it can finish as a job.
+The general OpenShift report rate limits apply to async submissions too.
+
+Heavy tag queries (OpenShift and AWS) have separate limits for synchronous reports and jobs, each with its own counter
+per customer:
+
+| | Synchronous reports | Jobs |
+| --- | --- | --- |
+| Unleash flag, takes effect without a restart | `cost-management.backend.rate-limit-tag-queries` | `cost-management.backend.rate-limit-tag-queries-async` |
+| Rate, read at startup | `TAG_QUERY_THROTTLE_RATE` (`1/12h`) | `ASYNC_TAG_QUERY_THROTTLE_RATE` (`1/1h`) |
+
+Without the flag for the customer, only the job limits above apply. The throttle runs before the search for an existing
+job, so it also counts and rejects repeated requests. Enable the async flag for customers whose scripts send so many
+heavy tag queries that they would occupy the workers permanently.
 
 ## Monitoring
 
