@@ -10,6 +10,7 @@ from decimal import Decimal
 from unittest.mock import Mock
 from unittest.mock import patch
 
+import sqlparse
 from dateutil import relativedelta
 from django.conf import settings
 from django.db import connection
@@ -31,6 +32,7 @@ from masu.database.aws_report_db_accessor import AWSReportDBAccessor
 from masu.database.cost_model_db_accessor import CostModelDBAccessor
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.database.report_manifest_db_accessor import ReportManifestDBAccessor
+from masu.processor import OCP_ON_AWS_DISTINCT_TAG_MATCHING_FLAG
 from masu.test import MasuTestCase
 from reporting.models import OCPAWSCostLineItemProjectDailySummaryP
 from reporting.provider.all.models import EnabledTagKeys
@@ -183,7 +185,7 @@ class AWSReportDBAccessorTest(MasuTestCase):
     def test_populate_ocp_on_aws_cost_daily_summary_trino_managed(
         self, mock_get_tags, mock_trino, mock_month_delete, mock_delete
     ):
-        """Test that we construst our SQL and query using Trino."""
+        """Check that the schema flag switches both tag joins together."""
         start_date = self.dh.this_month_start.date()
         end_date = self.dh.this_month_end.date()
 
@@ -191,17 +193,100 @@ class AWSReportDBAccessorTest(MasuTestCase):
         with schema_context(self.schema):
             current_bill_id = bills.first().id if bills else None
 
-        mock_get_tags.return_value = "fake-tags"
+        mock_get_tags.return_value = ['"team": "blue"']
+        mock_trino.return_value = [[[]]]
+        for enabled in (False, True):
+            with (
+                self.subTest(enabled=enabled),
+                patch("masu.database.aws_report_db_accessor.is_feature_flag_enabled_by_schema") as flag,
+            ):
+                flag.side_effect = lambda schema, name, dev_fallback: (
+                    enabled and name == OCP_ON_AWS_DISTINCT_TAG_MATCHING_FLAG
+                )
+                self.accessor.populate_ocp_on_aws_cost_daily_summary_trino(
+                    start_date,
+                    end_date,
+                    self.ocp_provider_uuid,
+                    self.aws_provider_uuid,
+                    self.ocp_cluster_id,
+                    current_bill_id,
+                )
+                flag.assert_any_call(self.schema, OCP_ON_AWS_DISTINCT_TAG_MATCHING_FLAG, dev_fallback=True)
+                (summary,) = (call for call in mock_trino.call_args_list if "cte_cluster_counts" in call.args[0])
+                mock_trino.reset_mock()
+                params = summary.kwargs["bind_params"]
+                self.assertIs(params["distinct_tag_matching"], enabled)
+                statements = sqlparse.split(summary.args[0])
+                joins = [stmt for stmt in statements if "cte_tag_keys" in stmt]
+                self.assertEqual(len(joins), 2)
+                for stmt in joins:
+                    sql, _ = self.accessor.trino_prepare_query(stmt, params)
+                    self.assertEqual("JOIN cte_tag_matches" in sql, enabled)
+                    self.assertEqual("FROM cte_tag_keys" in sql, enabled)
+                    self.assertEqual("json_query(aws" in sql, not enabled)
 
-        self.accessor.populate_ocp_on_aws_cost_daily_summary_trino(
-            start_date,
-            end_date,
-            self.ocp_provider_uuid,
-            self.aws_provider_uuid,
-            self.ocp_cluster_id,
-            current_bill_id,
-        )
-        mock_trino.assert_called()
+    def test_ocp_on_aws_distinct_tag_rejoin(self):
+        """Run both joins to the original AWS rows with precomputed tag matches."""
+        template = pkgutil.get_data(
+            "masu.database", "trino_sql/aws/openshift/populate_daily_summary/2_summarize_data_by_cluster.sql"
+        ).decode()
+        tag_stmt, count_stmt = (stmt for stmt in sqlparse.split(template) if "cte_tag_keys" in stmt)
+        params = {"schema": self.schema, "distinct_tag_matching": True, "days": ("01",)}
+        tag_sql, _ = self.accessor.trino_prepare_query(tag_stmt, params)
+        count_sql, _ = self.accessor.trino_prepare_query(count_stmt, params)
+
+        # The Trino-specific JSON/label matching is precomputed. A missing tag
+        # must match NULL, never the empty string. Two keys can share a row_uuid.
+        fixtures = """
+            WITH cte_tagged_aws(row_uuid, usage_start, matched_tag, tag_project, tag_node, tag_cluster) AS (
+                VALUES ('missing', 1, 'a', NULL, NULL, NULL),
+                       ('empty', 1, 'a', '', NULL, NULL),
+                       ('other', 1, 'a', NULL, NULL, NULL),
+                       ('other', 1, 'b', NULL, NULL, NULL)
+            ),
+            matches(usage_start, matched_tag, tag_project, tag_node, tag_cluster,
+                    source, namespace, data_source) AS (
+                VALUES (1, 'a', NULL, NULL, NULL, 'c1', 'red', 'Pod'),
+                       (1, 'a', NULL, NULL, NULL, 'c1', 'red', 'Storage'),
+                       (1, 'a', NULL, NULL, NULL, 'c1', 'blue', 'Pod'),
+                       (1, 'a', '', NULL, NULL, 'c1', 'green', 'Pod'),
+                       (1, 'b', NULL, NULL, NULL, 'c1', 'red', 'Pod'),
+                       (1, 'b', NULL, NULL, NULL, 'c2', 'gold', 'Pod'),
+                       (2, 'a', NULL, NULL, NULL, 'c3', 'wrong-day', 'Pod')
+            )
+        """
+        # The namespace query sees only the current cluster. The count sees all clusters.
+        self.assertIn("AND ocp_source =", tag_sql)
+        self.assertIn("WHERE ocp.source =", tag_sql)
+        count_inputs = count_sql.split("cte_cluster_counts AS (", 1)[0]
+        self.assertNotIn("ocp_source =", count_inputs)
+        self.assertNotIn("ocp.source =", count_inputs)
+
+        tag_join = tag_sql[tag_sql.index("FROM cte_tagged_aws AS aws") :].rstrip("; \n")
+        count_query = count_sql.split("cte_cluster_counts AS (", 1)[1].split("),", 1)[0]
+        with connection.cursor() as cursor:
+            current = (
+                fixtures
+                + """
+                , cte_tag_matches AS (SELECT * FROM matches WHERE source = 'c1')
+                SELECT aws.row_uuid, ocp.namespace, ocp.data_source
+            """
+            )
+            cursor.execute(current + tag_join)
+            self.assertCountEqual(
+                cursor.fetchall(),
+                [
+                    ("missing", "red", "Pod"),
+                    ("missing", "red", "Storage"),
+                    ("missing", "blue", "Pod"),
+                    ("empty", "green", "Pod"),
+                    ("other", "red", "Pod"),
+                    ("other", "red", "Storage"),
+                    ("other", "blue", "Pod"),
+                ],
+            )
+            cursor.execute(fixtures + ", cte_tag_matches AS (SELECT * FROM matches) " + count_query)
+            self.assertCountEqual(cursor.fetchall(), [("missing", 1), ("empty", 1), ("other", 2)])
 
     def test_table_properties(self):
         self.assertEqual(self.accessor.line_item_daily_summary_table, get_model("AWSCostEntryLineItemDailySummary"))

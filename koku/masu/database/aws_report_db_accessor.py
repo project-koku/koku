@@ -25,6 +25,7 @@ from masu.database import OCP_REPORT_TABLE_MAP
 from masu.database.report_db_accessor_base import ReportDBAccessorBase
 from masu.processor import is_feature_flag_enabled_by_schema
 from masu.processor import OCP_HIVE_ZERO_PAD_PARTITIONS_FLAG
+from masu.processor import OCP_ON_AWS_DISTINCT_TAG_MATCHING_FLAG
 from masu.processor import OCP_TAG_MAPPING_MATERIALIZED_CANDIDATES_FLAG
 from masu.processor import OCP_TAG_MAPPING_PRE_ANALYZE_FLAG
 from masu.processor.parquet.summary_sql_metadata import hive_partition_day_values
@@ -302,6 +303,9 @@ class AWSReportDBAccessor(SQLScriptAtomicExecutorMixin, ReportDBAccessorBase):
             f"{managed_path}/2_summarize_data_by_cluster.sql",
             {
                 **sql_metadata.build_cost_model_params(),
+                "distinct_tag_matching": is_feature_flag_enabled_by_schema(
+                    self.schema, OCP_ON_AWS_DISTINCT_TAG_MATCHING_FLAG, dev_fallback=True
+                ),
                 "zero_pad_hive_partitions": is_feature_flag_enabled_by_schema(
                     self.schema, OCP_HIVE_ZERO_PAD_PARTITIONS_FLAG, dev_fallback=True
                 ),
