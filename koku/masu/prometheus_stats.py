@@ -230,6 +230,31 @@ INGRESS_STAGING_PENDING_MARKER_OLDEST_AGE = Gauge(
     multiprocess_mode="livemostrecent",
 )
 
+# Database health. A periodic task sets these on whichever worker runs it, so a pod can hold an
+# old value. Alerts must use the pod with the newest DB_HEALTH_CHECK_TIMESTAMP. "mostrecent"
+# keeps the value after the worker process that set it is recycled.
+DB_STALLED_CLIENT_WRITE_SESSIONS = Gauge(
+    "koku_db_stalled_client_write_sessions",
+    "Number of database sessions stuck sending data to their client",
+    multiprocess_mode="mostrecent",
+)
+DB_OLDEST_TRANSACTION_AGE = Gauge(
+    "koku_db_oldest_transaction_age_seconds",
+    "Age in seconds of the oldest open database transaction",
+    multiprocess_mode="mostrecent",
+)
+DB_DEAD_ROW_RATIO = Gauge(
+    "koku_db_dead_row_ratio",
+    "Highest ratio of dead to live rows among tables with many dead rows",
+    multiprocess_mode="mostrecent",
+)
+DB_HEALTH_CHECK_TIMESTAMP = Gauge(
+    "koku_db_health_check_timestamp_seconds",
+    "Unix time when a database health check last succeeded",
+    ["check"],
+    multiprocess_mode="mostrecent",
+)
+
 HCS_BACKLOG = Gauge("hcs_backlog", "Number of celery tasks in the HCS queue", multiprocess_mode="livesum")
 
 SUBS_EXTRACTION_BACKLOG = Gauge(

@@ -36,6 +36,8 @@ from koku.notifications import NotificationService
 from koku.pg_partition import precreate_monthly_partitions
 from masu.config import Config
 from masu.database.cost_model_db_accessor import CostModelDBAccessor
+from masu.database.db_health import publish_dead_row_ratio
+from masu.database.db_health import publish_session_health
 from masu.database.ocp_report_db_accessor import OCPReportDBAccessor
 from masu.database.report_manifest_db_accessor import ReportManifestDBAccessor
 from masu.external.accounts.hierarchy.aws.aws_org_unit_crawler import AWSOrgUnitCrawler
@@ -538,6 +540,18 @@ def collect_queue_metrics(self):
             gauge.set(length)
     LOG.debug(f"Celery queue backlog info: {queue_len}")
     return queue_len
+
+
+@celery_app.task(name="masu.celery.tasks.collect_db_session_metrics", queue=DEFAULT)
+def collect_db_session_metrics():
+    """Publish gauges for stalled database sessions and long transactions."""
+    LOG.info(log_json(msg="collected database session metrics", **publish_session_health()))
+
+
+@celery_app.task(name="masu.celery.tasks.collect_db_dead_row_metrics", queue=DEFAULT)
+def collect_db_dead_row_metrics():
+    """Publish the gauge for tables that vacuum is not keeping up with."""
+    LOG.info(log_json(msg="collected database dead row metrics", **publish_dead_row_ratio()))
 
 
 @celery_app.task(name="masu.celery.tasks.get_celery_queue_items", bind=True, queue=DEFAULT)
