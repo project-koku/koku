@@ -45,6 +45,7 @@ OCP_TAG_MAPPING_DIAGNOSTICS_FLAG = "cost-management.backend.ocp_tag_mapping_diag
 OCP_TAG_MAPPING_MATERIALIZED_CANDIDATES_FLAG = "cost-management.backend.ocp_tag_mapping_materialized_candidates"
 OCP_TAG_MAPPING_PRE_ANALYZE_FLAG = "cost-management.backend.ocp_tag_mapping_pre_analyze"
 OCP_TAG_MAPPING_STATEMENT_TIMEOUT_FLAG = "cost-management.backend.ocp_tag_mapping_statement_timeout"
+OCP_UNMOUNTED_PVC_REQUEST_PRICING_FLAG = "cost-management.backend.ocp_unmounted_pvc_request_pricing"
 SOURCES_CACHE_TRIGGERS_FLAG = "cost-management.backend.sources_cache_triggers"
 TAG_QUERY_RATE_LIMIT_FLAG = "cost-management.backend.rate-limit-tag-queries"
 
