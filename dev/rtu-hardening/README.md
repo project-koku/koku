@@ -11,6 +11,7 @@ Status as of 2026-11-03: fixes 1 and 1b are done, unit-tested and verified end t
 | koku branch (all fixes, docs, scripts) | `mpovolny/rtu-hardening` on `martinpovolny/koku` (fork); one commit per issue |
 | Image builds | Draft PR [#6425](https://github.com/project-koku/koku/pull/6425) `[DO NOT MERGE]`, exists only so Konflux builds `quay.io/redhat-user-workloads/cost-mgmt-dev-tenant/koku:pr-6425-<sha7>` (public, expires 5 days after each push). Never review or merge it. |
 | nise-populator branch (test data) | `mpovolny/rtu-testdata` on `martinpovolny/nise-populator` (fork), based on upstream `main` |
+| Overview: content, gaps, decisions, deployment plan | [`OVERVIEW.md`](OVERVIEW.md) |
 | Work log, findings, proposal | [`rtu-race-map.md`](rtu-race-map.md) |
 | Test plan | [`test-plan.md`](test-plan.md) |
 | Merge and ship order | [`rtu-race-map.md#merge-and-ship-order`](rtu-race-map.md#merge-and-ship-order) |
