@@ -98,6 +98,10 @@ patches:
   target:
     version: v1
     kind: Template
+- path: patches/worker-report-jobs.yaml
+  target:
+    version: v1
+    kind: Template
 - path: patches/worker-summary.yaml
   target:
     version: v1

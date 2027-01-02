@@ -452,6 +452,42 @@ parameters:
   displayName: OCP report tighten throttle rate
   name: OCP_REPORT_THROTTLE_TIGHT_RATE
   value: "500/m"
+- description: Seconds an async report job may run
+  name: ASYNC_REPORT_MAX_RUN_SECONDS
+  value: "300"
+- description: Running async report jobs per customer
+  name: ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER
+  value: "1"
+- description: Queued async report jobs per customer
+  name: ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER
+  value: "2"
+- description: Active async report jobs plus results that were not downloaded, per customer
+  name: ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER
+  value: "3"
+- description: Running async report jobs across all customers. Raise WORKER_REPORT_JOBS_REPLICAS too, because each worker runs one job at a time
+  name: ASYNC_REPORT_MAX_RUNNING_TOTAL
+  value: "2"
+- description: Queued async report jobs across all customers
+  name: ASYNC_REPORT_MAX_QUEUED_TOTAL
+  value: "50"
+- description: New async report jobs per customer (for example 6/m)
+  name: ASYNC_REPORT_SUBMIT_RATE
+  value: "6/m"
+- description: Seconds an async report job may wait in the queue. Empty means calculated from the run time and the queued jobs per customer
+  name: ASYNC_REPORT_MAX_QUEUE_SECONDS
+  value: ""
+- description: Largest stored async report result in bytes
+  name: ASYNC_REPORT_MAX_RESULT_BYTES
+  value: "10485760"
+- description: Seconds an async report result is kept before the first download
+  name: ASYNC_REPORT_RESULT_TTL_SECONDS
+  value: "3600"
+- description: Seconds an async report result is kept after the first download
+  name: ASYNC_REPORT_DOWNLOADED_TTL_SECONDS
+  value: "300"
+- description: Seconds a finished async report job record is kept
+  name: ASYNC_REPORT_RECORD_TTL_SECONDS
+  value: "86400"
 - displayName: Celery log level
   name: CELERY_LOG_LEVEL
   value: INFO

@@ -163,6 +163,11 @@ REFRESH_BACKLOG = Gauge(
     "Number of celery tasks in the refresh queue",
     multiprocess_mode="livesum",
 )
+REPORT_JOBS_BACKLOG = Gauge(
+    "report_jobs_backlog",
+    "Number of celery tasks in the report_jobs queue",
+    multiprocess_mode="livesum",
+)
 REFRESH_XL_BACKLOG = Gauge(
     "refresh_xl_backlog",
     "Number of celery tasks in the refresh_xl queue",
@@ -257,6 +262,7 @@ QUEUES = {
     "refresh": REFRESH_BACKLOG,
     "refresh_xl": REFRESH_XL_BACKLOG,
     "refresh_penalty": REFRESH_PENALTY_BACKLOG,
+    "report_jobs": REPORT_JOBS_BACKLOG,
     "cost_model": COST_MODEL_BACKLOG,
     "cost_model_xl": COST_MODEL_XL_BACKLOG,
     "cost_model_penalty": COST_MODEL_PENALTY_BACKLOG,

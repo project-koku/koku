@@ -142,6 +142,11 @@ class Configurator:
         pass
 
     @staticmethod
+    def get_primary_database():
+        """Obtain connection settings of the primary when the default database is a read replica, else None."""
+        return None
+
+    @staticmethod
     def get_database_name():
         """Obtain database name."""
         pass
@@ -556,6 +561,19 @@ class ClowderConfigurator(Configurator):
         if ObjectBuckets.get(requested_name):
             return ObjectBuckets.get(requested_name).region
         return None
+
+    @staticmethod
+    def get_primary_database():
+        """Obtain connection settings of the primary when the default database is a read replica, else None."""
+        if not ClowderConfigurator._use_read_replica():
+            return None
+        return {
+            "NAME": LoadedConfig.database.name,
+            "USER": LoadedConfig.database.username,
+            "PASSWORD": LoadedConfig.database.password,
+            "HOST": LoadedConfig.database.hostname,
+            "PORT": LoadedConfig.database.port,
+        }
 
     @staticmethod
     def get_database_name():

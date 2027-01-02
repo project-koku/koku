@@ -69,6 +69,10 @@
         {
             "name": "On-prem Upload",
             "description": "CMMO report uploads on self-hosted Cost Management"
+        },
+        {
+            "name": "Report Jobs",
+            "description": "Status and results of reports that run as async jobs"
         }
     ],
     "paths": {
@@ -1826,6 +1830,441 @@
                 }
             }
         },
+        "/report-jobs/{job_id}/": {
+            "get": {
+                "tags": [
+                    "Report Jobs"
+                ],
+                "summary": "Get the status of an async report job.",
+                "description": "Create a job by adding async=true to a report request.",
+                "operationId": "getReportJob",
+                "parameters": [
+                    {
+                        "name": "job_id",
+                        "in": "path",
+                        "description": "ID of the report job",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "security": [
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The job.",
+                        "headers": {
+                            "Retry-After": {
+                                "description": "Seconds to wait before requesting the job again. Present while the job is queued or running.",
+                                "required": false,
+                                "schema": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ReportJob"
+                                },
+                                "examples": {
+                                    "queued": {
+                                        "value": {
+                                            "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                            "status": "queued",
+                                            "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                            "result_url": null,
+                                            "created_at": "2026-12-30T10:00:00Z",
+                                            "started_at": null,
+                                            "completed_at": null,
+                                            "expires_at": null,
+                                            "error": null
+                                        }
+                                    },
+                                    "running": {
+                                        "value": {
+                                            "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                            "status": "running",
+                                            "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                            "result_url": null,
+                                            "created_at": "2026-12-30T10:00:00Z",
+                                            "started_at": "2026-12-30T10:00:02Z",
+                                            "completed_at": null,
+                                            "expires_at": null,
+                                            "error": null
+                                        }
+                                    },
+                                    "succeeded": {
+                                        "value": {
+                                            "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                            "status": "succeeded",
+                                            "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                            "result_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/result/",
+                                            "created_at": "2026-12-30T10:00:00Z",
+                                            "started_at": "2026-12-30T10:00:02Z",
+                                            "completed_at": "2026-12-30T10:01:10Z",
+                                            "expires_at": "2026-12-30T11:01:10Z",
+                                            "error": null
+                                        }
+                                    },
+                                    "failed": {
+                                        "value": {
+                                            "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                            "status": "failed",
+                                            "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                            "result_url": null,
+                                            "created_at": "2026-12-30T10:00:00Z",
+                                            "started_at": "2026-12-30T10:00:02Z",
+                                            "completed_at": "2026-12-30T10:01:10Z",
+                                            "expires_at": null,
+                                            "error": {
+                                                "code": "execution_timeout",
+                                                "message": "The report took too long. Use a shorter date range or more filters."
+                                            }
+                                        }
+                                    },
+                                    "expired": {
+                                        "value": {
+                                            "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                            "status": "expired",
+                                            "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                            "result_url": null,
+                                            "created_at": "2026-12-30T10:00:00Z",
+                                            "started_at": "2026-12-30T10:00:02Z",
+                                            "completed_at": "2026-12-30T10:01:10Z",
+                                            "expires_at": null,
+                                            "error": null
+                                        }
+                                    },
+                                    "consumed": {
+                                        "value": {
+                                            "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                            "status": "consumed",
+                                            "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                            "result_url": null,
+                                            "created_at": "2026-12-30T10:00:00Z",
+                                            "started_at": "2026-12-30T10:00:02Z",
+                                            "completed_at": "2026-12-30T10:01:10Z",
+                                            "expires_at": null,
+                                            "error": null
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "404": {
+                        "description": "The job does not exist, belongs to another user, or was created with different permissions.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Unexpected Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/report-jobs/{job_id}/result/": {
+            "get": {
+                "tags": [
+                    "Report Jobs"
+                ],
+                "summary": "Download the result of an async report job.",
+                "description": "The first download shortens the lifetime of the result, so download it again only to recover from an interrupted transfer.",
+                "operationId": "getReportJobResult",
+                "parameters": [
+                    {
+                        "name": "job_id",
+                        "in": "path",
+                        "description": "ID of the report job",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "security": [
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The report, in the same format as the synchronous response of the original request.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "oneOf": [
+                                        {
+                                            "$ref": "#/components/schemas/ReportCost"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportInstanceInventory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportStorageInventory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportAWSEC2InstanceInventory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftCpu"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftMemory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftVolume"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftGpu"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftVirtualMachine"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportCosts"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftAllStorageInventory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftAllInstanceInventory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftAWSStorageInventory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftAWSInstanceInventory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftAzureStorageInventory"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/ReportOpenShiftAzureInstanceInventory"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "404": {
+                        "description": "The job does not exist, belongs to another user, or was created with different permissions.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "The job is not finished, or it failed.",
+                        "headers": {
+                            "Retry-After": {
+                                "description": "Seconds to wait before the next attempt. Present when the code is result_not_ready.",
+                                "required": false,
+                                "schema": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ReportJobError"
+                                },
+                                "examples": {
+                                    "result_not_ready": {
+                                        "value": {
+                                            "errors": [
+                                                {
+                                                    "code": "result_not_ready",
+                                                    "detail": "The report job is not finished yet.",
+                                                    "source": null,
+                                                    "status": 409
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "report_failed": {
+                                        "value": {
+                                            "errors": [
+                                                {
+                                                    "code": "report_failed",
+                                                    "detail": "The report job failed. See the job status for details.",
+                                                    "source": null,
+                                                    "status": 409
+                                                }
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "410": {
+                        "description": "The result expired or was deleted. Submit the original request again.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ReportJobError"
+                                },
+                                "examples": {
+                                    "result_gone": {
+                                        "value": {
+                                            "errors": [
+                                                {
+                                                    "code": "result_gone",
+                                                    "detail": "The result expired or was deleted. Submit the request again.",
+                                                    "source": null,
+                                                    "status": 410
+                                                }
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Unexpected Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "Report Jobs"
+                ],
+                "summary": "Delete the result of an async report job.",
+                "description": "Optional. Call it after saving the result to free the storage early.",
+                "operationId": "deleteReportJobResult",
+                "parameters": [
+                    {
+                        "name": "job_id",
+                        "in": "path",
+                        "description": "ID of the report job",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "security": [
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "The result is deleted. Repeating the request returns the same response."
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "404": {
+                        "description": "The job does not exist, belongs to another user, or was created with different permissions.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "The job is not finished, or it failed.",
+                        "headers": {
+                            "Retry-After": {
+                                "description": "Seconds to wait before the next attempt. Present when the code is result_not_ready.",
+                                "required": false,
+                                "schema": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ReportJobError"
+                                },
+                                "examples": {
+                                    "result_not_ready": {
+                                        "value": {
+                                            "errors": [
+                                                {
+                                                    "code": "result_not_ready",
+                                                    "detail": "The report job is not finished yet.",
+                                                    "source": null,
+                                                    "status": 409
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "report_failed": {
+                                        "value": {
+                                            "errors": [
+                                                {
+                                                    "code": "report_failed",
+                                                    "detail": "The report job failed. See the job status for details.",
+                                                    "source": null,
+                                                    "status": 409
+                                                }
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Unexpected Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/reports/aws/costs/": {
             "get": {
                 "tags": [
@@ -1860,6 +2299,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/CostType"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -1878,8 +2320,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -1895,6 +2363,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -1935,6 +2406,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -1953,8 +2427,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -1970,6 +2470,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2010,6 +2513,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2028,8 +2534,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2045,6 +2577,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2085,6 +2620,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2103,8 +2641,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2120,6 +2684,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2157,6 +2724,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2175,8 +2745,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2192,6 +2788,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2229,6 +2828,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2247,8 +2849,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2264,6 +2892,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2301,6 +2932,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2319,8 +2953,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2336,6 +2996,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2373,6 +3036,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2391,8 +3057,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2408,6 +3100,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2445,6 +3140,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2463,8 +3161,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2480,6 +3204,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2517,6 +3244,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2535,8 +3265,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2552,6 +3308,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2580,6 +3339,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/ReportQueryLimit"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2598,6 +3360,9 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
                     "400": {
                         "description": "Invalid query parameter",
                         "content": {
@@ -2610,6 +3375,19 @@
                     },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2625,6 +3403,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2662,6 +3443,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2680,8 +3464,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2697,6 +3507,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2734,6 +3547,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2752,8 +3568,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2769,6 +3611,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2806,6 +3651,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2824,8 +3672,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2841,6 +3715,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2878,6 +3755,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2896,8 +3776,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2913,6 +3819,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -2944,6 +3853,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryOffset"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -2962,8 +3874,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -2979,6 +3917,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3019,6 +3960,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3037,8 +3981,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3054,6 +4024,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3091,6 +4064,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3109,8 +4085,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3126,6 +4128,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3163,6 +4168,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3181,8 +4189,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3198,6 +4232,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3238,6 +4275,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3256,8 +4296,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3273,6 +4339,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3310,6 +4379,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3328,8 +4400,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3345,6 +4443,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3382,6 +4483,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3400,8 +4504,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3417,6 +4547,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3457,6 +4590,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3475,8 +4611,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3492,6 +4654,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3529,6 +4694,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3547,8 +4715,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3564,6 +4758,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3601,6 +4798,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3619,8 +4819,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3636,6 +4862,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3676,6 +4905,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3694,8 +4926,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3711,6 +4969,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3748,6 +5009,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3766,8 +5030,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3783,6 +5073,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -3820,6 +5113,9 @@
                     },
                     {
                         "$ref": "#/components/parameters/QueryEndDate"
+                    },
+                    {
+                        "$ref": "#/components/parameters/QueryAsyncReport"
                     }
                 ],
                 "responses": {
@@ -3838,8 +5134,34 @@
                             }
                         }
                     },
+                    "202": {
+                        "$ref": "#/components/responses/ReportJobAccepted"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized"
+                    },
+                    "406": {
+                        "description": "The Accept header excludes JSON, which is the only format of async jobs.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/ReportJobLimitReached"
                     },
                     "500": {
                         "description": "Unexpected Error",
@@ -3855,6 +5177,9 @@
                                 }
                             }
                         }
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ReportJobServiceBusy"
                     }
                 },
                 "security": [
@@ -7826,6 +9151,16 @@
                         "value",
                         "-value"
                     ]
+                }
+            },
+            "QueryAsyncReport": {
+                "in": "query",
+                "name": "async",
+                "required": false,
+                "description": "Set to true to run the report as an async job, which is useful for reports that take longer than about 30 seconds. The response is 202 with a job URL in the Location header and in status_url. Wait for the number of seconds in Retry-After between status requests, and download result_url when the status is succeeded. Repeating the same request, with the parameters in the same order, returns the existing job while it is queued, running, or has a result. The default is false. The parameter must be enabled for the customer; otherwise it is rejected with 400 like an unknown parameter. Only GET and JSON are supported: HEAD returns 405, and an Accept header that excludes JSON returns 406. If the response is 429 or 503: No job was created. Retry with exponential backoff: start at 10 seconds, double the delay after each rejected attempt up to a maximum of 300 seconds, and shorten each delay by a random 0-20%. Never retry sooner than the Retry-After header. Stop after a maximum total time. If the code is result_limit_reached, download or delete finished results first. Some customers have a separate limit for heavy tag queries, and Retry-After can then be an hour or more.",
+                "schema": {
+                    "type": "boolean",
+                    "default": false
                 }
             }
         },
@@ -13389,6 +14724,311 @@
                             },
                             "org_id": {
                                 "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "ReportJob": {
+                "type": "object",
+                "description": "An async report job.",
+                "required": [
+                    "id",
+                    "status",
+                    "status_url",
+                    "result_url",
+                    "created_at",
+                    "started_at",
+                    "completed_at",
+                    "expires_at",
+                    "error"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "queued",
+                            "running",
+                            "succeeded",
+                            "failed",
+                            "expired",
+                            "consumed"
+                        ],
+                        "description": "queued and running jobs are not finished yet. An expired result reached expires_at, and a consumed result was deleted by the client."
+                    },
+                    "status_url": {
+                        "type": "string",
+                        "description": "Path of the job."
+                    },
+                    "result_url": {
+                        "type": "string",
+                        "nullable": true,
+                        "description": "Path of the result. Null unless the status is succeeded."
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "Time when the job was accepted."
+                    },
+                    "started_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true,
+                        "description": "Time when the report started."
+                    },
+                    "completed_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true,
+                        "description": "Time when the job succeeded or failed."
+                    },
+                    "expires_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true,
+                        "description": "Time when the result is deleted. The first download moves it closer. Null unless the status is succeeded."
+                    },
+                    "error": {
+                        "type": "object",
+                        "nullable": true,
+                        "description": "Null unless the status is failed.",
+                        "required": [
+                            "code",
+                            "message"
+                        ],
+                        "properties": {
+                            "code": {
+                                "type": "string",
+                                "enum": [
+                                    "queue_timeout",
+                                    "execution_timeout",
+                                    "result_too_large",
+                                    "worker_lost",
+                                    "report_error"
+                                ]
+                            },
+                            "message": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "example": {
+                    "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                    "status": "succeeded",
+                    "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                    "result_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/result/",
+                    "created_at": "2026-12-30T10:00:00Z",
+                    "started_at": "2026-12-30T10:00:02Z",
+                    "completed_at": "2026-12-30T10:01:10Z",
+                    "expires_at": "2026-12-30T11:01:10Z",
+                    "error": null
+                }
+            },
+            "ReportJobError": {
+                "type": "object",
+                "required": [
+                    "errors"
+                ],
+                "properties": {
+                    "errors": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": [
+                                "detail",
+                                "status"
+                            ],
+                            "properties": {
+                                "code": {
+                                    "type": "string",
+                                    "description": "Machine-readable reason. Absent for general errors, such as the general report rate limit.",
+                                    "enum": [
+                                        "job_limit_reached",
+                                        "result_limit_reached",
+                                        "rate_limit_reached",
+                                        "service_busy",
+                                        "result_not_ready",
+                                        "report_failed",
+                                        "result_gone"
+                                    ]
+                                },
+                                "detail": {
+                                    "type": "string"
+                                },
+                                "source": {
+                                    "type": "string",
+                                    "nullable": true
+                                },
+                                "status": {
+                                    "type": "integer"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "responses": {
+            "ReportJobAccepted": {
+                "description": "The report runs as an async job. The body describes a new job, or the existing job for the same request.",
+                "headers": {
+                    "Location": {
+                        "description": "Path of the job.",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "Retry-After": {
+                        "description": "Seconds to wait before requesting the job.",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    }
+                },
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/ReportJob"
+                        },
+                        "examples": {
+                            "queued": {
+                                "value": {
+                                    "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                    "status": "queued",
+                                    "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                    "result_url": null,
+                                    "created_at": "2026-12-30T10:00:00Z",
+                                    "started_at": null,
+                                    "completed_at": null,
+                                    "expires_at": null,
+                                    "error": null
+                                }
+                            },
+                            "running": {
+                                "value": {
+                                    "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                    "status": "running",
+                                    "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                    "result_url": null,
+                                    "created_at": "2026-12-30T10:00:00Z",
+                                    "started_at": "2026-12-30T10:00:02Z",
+                                    "completed_at": null,
+                                    "expires_at": null,
+                                    "error": null
+                                }
+                            },
+                            "succeeded": {
+                                "value": {
+                                    "id": "5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11",
+                                    "status": "succeeded",
+                                    "status_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/",
+                                    "result_url": "/api/cost-management/v1/report-jobs/5f0c3b0e-6a5e-4a53-9a5e-0d0f7d0c9b11/result/",
+                                    "created_at": "2026-12-30T10:00:00Z",
+                                    "started_at": "2026-12-30T10:00:02Z",
+                                    "completed_at": "2026-12-30T10:01:10Z",
+                                    "expires_at": "2026-12-30T11:01:10Z",
+                                    "error": null
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "ReportJobLimitReached": {
+                "description": "No job was created. Retry with exponential backoff: start at 10 seconds, double the delay after each rejected attempt up to a maximum of 300 seconds, and shorten each delay by a random 0-20%. Never retry sooner than the Retry-After header. Stop after a maximum total time. If the code is result_limit_reached, download or delete finished results first. The general report rate limits also return 429, without a code; handle them in the same way.",
+                "headers": {
+                    "Retry-After": {
+                        "description": "Seconds to wait before the next attempt.",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    }
+                },
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/ReportJobError"
+                        },
+                        "examples": {
+                            "job_limit_reached": {
+                                "value": {
+                                    "errors": [
+                                        {
+                                            "code": "job_limit_reached",
+                                            "detail": "The maximum number of report jobs is already running or queued. Retry later with exponential backoff.",
+                                            "source": "async",
+                                            "status": 429
+                                        }
+                                    ]
+                                }
+                            },
+                            "result_limit_reached": {
+                                "value": {
+                                    "errors": [
+                                        {
+                                            "code": "result_limit_reached",
+                                            "detail": "Too many report results are stored. Download or delete finished results, or retry later with exponential backoff.",
+                                            "source": "async",
+                                            "status": 429
+                                        }
+                                    ]
+                                }
+                            },
+                            "rate_limit_reached": {
+                                "value": {
+                                    "errors": [
+                                        {
+                                            "code": "rate_limit_reached",
+                                            "detail": "Report jobs are submitted too quickly. Retry later with exponential backoff.",
+                                            "source": "async",
+                                            "status": 429
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "ReportJobServiceBusy": {
+                "description": "No job was created. Retry with exponential backoff: start at 10 seconds, double the delay after each rejected attempt up to a maximum of 300 seconds, and shorten each delay by a random 0-20%. Never retry sooner than the Retry-After header. Stop after a maximum total time.",
+                "headers": {
+                    "Retry-After": {
+                        "description": "Seconds to wait before the next attempt.",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    }
+                },
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/ReportJobError"
+                        },
+                        "examples": {
+                            "service_busy": {
+                                "value": {
+                                    "errors": [
+                                        {
+                                            "code": "service_busy",
+                                            "detail": "The service cannot accept more report jobs now. Retry later with exponential backoff.",
+                                            "source": "async",
+                                            "status": 503
+                                        }
+                                    ]
+                                }
                             }
                         }
                     }

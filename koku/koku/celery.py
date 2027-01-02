@@ -37,6 +37,7 @@ SAAS_ONLY_BEAT_NAMES = (
     "crawl_account_hierarchy",
     "source_status_beat",
     "delete_source_beat",
+    "reconcile_report_jobs",
 )
 ONPREM_ONLY_BEAT_NAMES = ("create_source_beat",)
 
@@ -99,6 +100,10 @@ def register_saas_only_beats(beat_schedule, *, onprem=False, source_status_sched
     beat_schedule["finalize_hcs_reports"] = {
         "task": "hcs.tasks.collect_hcs_report_finalization",
         "schedule": crontab(0, 0, day_of_month="15"),
+    }
+    beat_schedule["reconcile_report_jobs"] = {
+        "task": "api.tasks.reconcile_report_jobs",
+        "schedule": crontab(minute="*"),
     }
     return True
 

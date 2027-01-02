@@ -135,6 +135,30 @@ objects:
           value: ${OCP_REPORT_THROTTLE_TIGHT_RATE}
         - name: CACHED_VIEWS_DISABLED
           value: ${CACHED_VIEWS_DISABLED}
+        - name: ASYNC_REPORT_MAX_RUN_SECONDS
+          value: ${ASYNC_REPORT_MAX_RUN_SECONDS}
+        - name: ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_RUNNING_TOTAL
+          value: ${ASYNC_REPORT_MAX_RUNNING_TOTAL}
+        - name: ASYNC_REPORT_MAX_QUEUED_TOTAL
+          value: ${ASYNC_REPORT_MAX_QUEUED_TOTAL}
+        - name: ASYNC_REPORT_SUBMIT_RATE
+          value: ${ASYNC_REPORT_SUBMIT_RATE}
+        - name: ASYNC_REPORT_MAX_QUEUE_SECONDS
+          value: ${ASYNC_REPORT_MAX_QUEUE_SECONDS}
+        - name: ASYNC_REPORT_MAX_RESULT_BYTES
+          value: ${ASYNC_REPORT_MAX_RESULT_BYTES}
+        - name: ASYNC_REPORT_RESULT_TTL_SECONDS
+          value: ${ASYNC_REPORT_RESULT_TTL_SECONDS}
+        - name: ASYNC_REPORT_DOWNLOADED_TTL_SECONDS
+          value: ${ASYNC_REPORT_DOWNLOADED_TTL_SECONDS}
+        - name: ASYNC_REPORT_RECORD_TTL_SECONDS
+          value: ${ASYNC_REPORT_RECORD_TTL_SECONDS}
         - name: RETAIN_NUM_MONTHS
           value: ${RETAIN_NUM_MONTHS}
         - name: NOTIFICATION_CHECK_TIME
@@ -336,6 +360,30 @@ objects:
           value: ${OCP_REPORT_THROTTLE_TIGHT_RATE}
         - name: CACHED_VIEWS_DISABLED
           value: ${CACHED_VIEWS_DISABLED}
+        - name: ASYNC_REPORT_MAX_RUN_SECONDS
+          value: ${ASYNC_REPORT_MAX_RUN_SECONDS}
+        - name: ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_RUNNING_TOTAL
+          value: ${ASYNC_REPORT_MAX_RUNNING_TOTAL}
+        - name: ASYNC_REPORT_MAX_QUEUED_TOTAL
+          value: ${ASYNC_REPORT_MAX_QUEUED_TOTAL}
+        - name: ASYNC_REPORT_SUBMIT_RATE
+          value: ${ASYNC_REPORT_SUBMIT_RATE}
+        - name: ASYNC_REPORT_MAX_QUEUE_SECONDS
+          value: ${ASYNC_REPORT_MAX_QUEUE_SECONDS}
+        - name: ASYNC_REPORT_MAX_RESULT_BYTES
+          value: ${ASYNC_REPORT_MAX_RESULT_BYTES}
+        - name: ASYNC_REPORT_RESULT_TTL_SECONDS
+          value: ${ASYNC_REPORT_RESULT_TTL_SECONDS}
+        - name: ASYNC_REPORT_DOWNLOADED_TTL_SECONDS
+          value: ${ASYNC_REPORT_DOWNLOADED_TTL_SECONDS}
+        - name: ASYNC_REPORT_RECORD_TTL_SECONDS
+          value: ${ASYNC_REPORT_RECORD_TTL_SECONDS}
         - name: RETAIN_NUM_MONTHS
           value: ${RETAIN_NUM_MONTHS}
         - name: NOTIFICATION_CHECK_TIME
@@ -1429,6 +1477,30 @@ objects:
           value: ${PROBE_LIVENESS_HEARTBEAT_SECONDS}
         - name: DATE_OVERRIDE
           value: ${DATE_OVERRIDE}
+        - name: ASYNC_REPORT_MAX_RUN_SECONDS
+          value: ${ASYNC_REPORT_MAX_RUN_SECONDS}
+        - name: ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_RUNNING_TOTAL
+          value: ${ASYNC_REPORT_MAX_RUNNING_TOTAL}
+        - name: ASYNC_REPORT_MAX_QUEUED_TOTAL
+          value: ${ASYNC_REPORT_MAX_QUEUED_TOTAL}
+        - name: ASYNC_REPORT_SUBMIT_RATE
+          value: ${ASYNC_REPORT_SUBMIT_RATE}
+        - name: ASYNC_REPORT_MAX_QUEUE_SECONDS
+          value: ${ASYNC_REPORT_MAX_QUEUE_SECONDS}
+        - name: ASYNC_REPORT_MAX_RESULT_BYTES
+          value: ${ASYNC_REPORT_MAX_RESULT_BYTES}
+        - name: ASYNC_REPORT_RESULT_TTL_SECONDS
+          value: ${ASYNC_REPORT_RESULT_TTL_SECONDS}
+        - name: ASYNC_REPORT_DOWNLOADED_TTL_SECONDS
+          value: ${ASYNC_REPORT_DOWNLOADED_TTL_SECONDS}
+        - name: ASYNC_REPORT_RECORD_TTL_SECONDS
+          value: ${ASYNC_REPORT_RECORD_TTL_SECONDS}
         - name: RETAIN_NUM_MONTHS
           value: ${RETAIN_NUM_MONTHS}
         - name: INITIAL_INGEST_NUM_MONTHS
@@ -4578,6 +4650,242 @@ objects:
           enabled: false
         public:
           enabled: false
+    - metadata:
+        annotations:
+          ignore-check.kube-linter.io/minimum-three-replicas: This deployment uses
+            1 pod at times for cost saving purposes
+      name: clowder-worker-report-jobs
+      podSpec:
+        command:
+        - /bin/bash
+        - -c
+        - |
+          PYTHONPATH=${APP_HOME} celery -A koku worker --without-gossip -E -l $CELERY_LOG_LEVEL -Q $WORKER_QUEUES
+        env:
+        - name: CLOWDER_ENABLED
+          value: ${CLOWDER_ENABLED}
+        - name: REDIS_SSL
+          value: ${REDIS_SSL}
+        - name: DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS
+          value: ${WORKER_DATABASE_CLIENT_CONNECTION_CHECK_INTERVAL_MS}
+        - name: REDEPLOY_HASH
+          value: ${REDEPLOY_HASH_ALL}_${REDEPLOY_HASH_WORKER_REPORT_JOBS}
+        - name: SCHEMA_SUFFIX
+          value: ${SCHEMA_SUFFIX}
+        - name: TRINO_S3A_OR_S3
+          value: ${TRINO_S3A_OR_S3}
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              key: aws_access_key_id
+              name: koku-aws
+              optional: false
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: aws_secret_access_key
+              name: koku-aws
+              optional: false
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: ${GOOGLE_APPLICATION_CREDENTIALS}
+        - name: SOURCES_PSK
+          valueFrom:
+            secretKeyRef:
+              key: psk
+              name: ${SOURCES_PSK_SECRET_NAME}
+              optional: true
+        - name: APP_POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: DEVELOPMENT
+          value: ${DEVELOPMENT}
+        - name: ONPREM
+          value: ${ONPREM}
+        - name: IQE_TEST_RUN
+          value: ${IQE_TEST_RUN}
+        - name: CURRENCY_URL
+          value: ${CURRENCY_URL}
+        - name: CURRENCY_CATALOG_DENYLIST
+          value: ${CURRENCY_CATALOG_DENYLIST}
+        - name: CELERY_LOG_LEVEL
+          value: ${CELERY_LOG_LEVEL}
+        - name: KOKU_LOG_LEVEL
+          value: ${KOKU_LOG_LEVEL}
+        - name: UNLEASH_LOG_LEVEL
+          value: ${UNLEASH_LOG_LEVEL}
+        - name: PROMETHEUS_MULTIPROC_DIR
+          value: ${PROMETHEUS_DIR}
+        - name: REQUESTED_BUCKET
+          value: ${S3_BUCKET_NAME}
+        - name: PARQUET_PROCESSING_BATCH_SIZE
+          value: ${PARQUET_PROCESSING_BATCH_SIZE}
+        - name: TRINO_DATE_STEP
+          value: ${TRINO_DATE_STEP}
+        - name: VALIDATION_RANGE
+          value: ${VALIDATION_RANGE}
+        - name: KOKU_ENABLE_SENTRY
+          value: ${KOKU_ENABLE_SENTRY}
+        - name: KOKU_SENTRY_ENVIRONMENT
+          value: ${KOKU_SENTRY_ENV}
+        - name: KOKU_SENTRY_DSN
+          valueFrom:
+            secretKeyRef:
+              key: ${GLITCHTIP_KEY_NAME}
+              name: ${GLITCHTIP_SECRET_NAME}
+              optional: true
+        - name: DEMO_ACCOUNTS
+          value: ${DEMO_ACCOUNTS}
+        - name: WORKER_QUEUES
+          value: ${WORKER_REPORT_JOBS_WORKER_QUEUE}
+        - name: WORKER_PROC_ALIVE_TIMEOUT
+          value: ${WORKER_PROC_ALIVE_TIMEOUT}
+        - name: PROBE_LIVENESS_HEARTBEAT_SECONDS
+          value: ${PROBE_LIVENESS_HEARTBEAT_SECONDS}
+        - name: DATE_OVERRIDE
+          value: ${DATE_OVERRIDE}
+        - name: ASYNC_REPORT_MAX_RUN_SECONDS
+          value: ${ASYNC_REPORT_MAX_RUN_SECONDS}
+        - name: ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER
+          value: ${ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER}
+        - name: ASYNC_REPORT_MAX_RUNNING_TOTAL
+          value: ${ASYNC_REPORT_MAX_RUNNING_TOTAL}
+        - name: ASYNC_REPORT_MAX_QUEUED_TOTAL
+          value: ${ASYNC_REPORT_MAX_QUEUED_TOTAL}
+        - name: ASYNC_REPORT_SUBMIT_RATE
+          value: ${ASYNC_REPORT_SUBMIT_RATE}
+        - name: ASYNC_REPORT_MAX_QUEUE_SECONDS
+          value: ${ASYNC_REPORT_MAX_QUEUE_SECONDS}
+        - name: ASYNC_REPORT_MAX_RESULT_BYTES
+          value: ${ASYNC_REPORT_MAX_RESULT_BYTES}
+        - name: ASYNC_REPORT_RESULT_TTL_SECONDS
+          value: ${ASYNC_REPORT_RESULT_TTL_SECONDS}
+        - name: ASYNC_REPORT_DOWNLOADED_TTL_SECONDS
+          value: ${ASYNC_REPORT_DOWNLOADED_TTL_SECONDS}
+        - name: ASYNC_REPORT_RECORD_TTL_SECONDS
+          value: ${ASYNC_REPORT_RECORD_TTL_SECONDS}
+        - name: USE_READREPLICA
+          value: ${USE_READREPLICA}
+        - name: RETAIN_NUM_MONTHS
+          value: ${RETAIN_NUM_MONTHS}
+        - name: INITIAL_INGEST_NUM_MONTHS
+          value: ${INITIAL_INGEST_NUM_MONTHS}
+        - name: INITIAL_INGEST_OVERRIDE
+          value: ${INITIAL_INGEST_OVERRIDE}
+        - name: POLLING_TIMER
+          value: ${POLLING_TIMER}
+        - name: POLLING_COUNT
+          value: ${POLLING_COUNT}
+        - name: XL_REPORT_COUNT
+          value: ${XL_REPORT_COUNT}
+        - name: PROCESSING_WAIT_TIMER
+          value: ${PROCESSING_WAIT_TIMER}
+        - name: LARGE_PROCESSING_WAIT_TIMER
+          value: ${LARGE_PROCESSING_WAIT_TIMER}
+        - name: TRINO_HOST
+          value: ${TRINO_HOST}
+        - name: TRINO_PORT
+          value: ${TRINO_PORT}
+        - name: AUTO_DATA_INGEST
+          value: ${AUTO_DATA_INGEST}
+        - name: REPORT_PROCESSING_BATCH_SIZE
+          value: ${REPORT_PROCESSING_BATCH_SIZE}
+        - name: PROMETHEUS_PUSHGATEWAY
+          value: ${PROMETHEUS_PUSHGATEWAY}
+        - name: SOURCES_API_PREFIX
+          value: ${SOURCES_API_PREFIX}
+        - name: UNLEASH_CACHE_DIR
+          value: ${UNLEASH_CACHE_DIR}
+        - name: WORKER_CACHE_TIMEOUT
+          value: ${WORKER_CACHE_TIMEOUT}
+        - name: WORKER_CACHE_LARGE_CUSTOMER_TIMEOUT
+          value: ${WORKER_CACHE_LARGE_CUSTOMER_TIMEOUT}
+        - name: WORKER_CACHE_LARGE_CUSTOMER_CONCURRENT_TASKS
+          value: ${WORKER_CACHE_LARGE_CUSTOMER_CONCURRENT_TASKS}
+        - name: QE_SCHEMA
+          value: ${QE_SCHEMA}
+        - name: ENHANCED_ORG_ADMIN
+          value: ${ENHANCED_ORG_ADMIN}
+        image: ${IMAGE}:${IMAGE_TAG}
+        livenessProbe:
+          failureThreshold: 5
+          httpGet:
+            path: /livez
+            port: metrics
+            scheme: HTTP
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          successThreshold: 1
+          timeoutSeconds: 10
+        metadata:
+          annotations:
+            ignore-check.kube-linter.io/minimum-three-replicas: This deployment uses
+              1 pod at times for cost saving purposes
+        readinessProbe:
+          failureThreshold: 5
+          httpGet:
+            path: /readyz
+            port: metrics
+            scheme: HTTP
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          successThreshold: 1
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: ${CPU_LIMIT_WORKER_REPORT_JOBS}
+            memory: ${MEMORY_LIMIT_WORKER_REPORT_JOBS}
+          requests:
+            cpu: ${CPU_REQUEST_WORKER_REPORT_JOBS}
+            memory: ${MEMORY_REQUEST_WORKER_REPORT_JOBS}
+        terminationGracePeriodSeconds: 3600
+        volumeMounts:
+        - mountPath: /var/tmp/masu/
+          name: koku-worker-data
+        - mountPath: /etc/gcp
+          name: gcp-credentials
+          readOnly: true
+        - mountPath: ${TMP_DIR}
+          name: tmp-data
+        - mountPath: /etc/db/readreplica
+          name: koku-read-only-db
+          readOnly: true
+        volumes:
+        - emptyDir: {}
+          name: tmp-data
+        - emptyDir: {}
+          name: koku-worker-data
+        - name: gcp-credentials
+          secret:
+            items:
+            - key: gcp-credentials
+              path: gcp-credentials.json
+            secretName: koku-gcp
+        - name: koku-read-only-db
+          secret:
+            items:
+            - key: db.host
+              path: db_host
+            - key: db.name
+              path: db_name
+            - key: db.password
+              path: db_password
+            - key: db.port
+              path: db_port
+            - key: db.user
+              path: db_user
+            optional: true
+            secretName: ${KOKU_READ_ONLY_DB}
+      replicas: ${{WORKER_REPORT_JOBS_REPLICAS}}
+      webServices:
+        private:
+          enabled: false
+        public:
+          enabled: false
     - autoScaler:
         advanced:
           horizontalPodAutoscalerConfig:
@@ -6192,6 +6500,45 @@ parameters:
   displayName: OCP report tighten throttle rate
   name: OCP_REPORT_THROTTLE_TIGHT_RATE
   value: 500/m
+- description: Seconds an async report job may run
+  name: ASYNC_REPORT_MAX_RUN_SECONDS
+  value: "300"
+- description: Running async report jobs per customer
+  name: ASYNC_REPORT_MAX_RUNNING_PER_CUSTOMER
+  value: "1"
+- description: Queued async report jobs per customer
+  name: ASYNC_REPORT_MAX_QUEUED_PER_CUSTOMER
+  value: "2"
+- description: Active async report jobs plus results that were not downloaded, per
+    customer
+  name: ASYNC_REPORT_MAX_RESULTS_PER_CUSTOMER
+  value: "3"
+- description: Running async report jobs across all customers. Raise WORKER_REPORT_JOBS_REPLICAS
+    too, because each worker runs one job at a time
+  name: ASYNC_REPORT_MAX_RUNNING_TOTAL
+  value: "2"
+- description: Queued async report jobs across all customers
+  name: ASYNC_REPORT_MAX_QUEUED_TOTAL
+  value: "50"
+- description: New async report jobs per customer (for example 6/m)
+  name: ASYNC_REPORT_SUBMIT_RATE
+  value: 6/m
+- description: Seconds an async report job may wait in the queue. Empty means calculated
+    from the run time and the queued jobs per customer
+  name: ASYNC_REPORT_MAX_QUEUE_SECONDS
+  value: ""
+- description: Largest stored async report result in bytes
+  name: ASYNC_REPORT_MAX_RESULT_BYTES
+  value: "10485760"
+- description: Seconds an async report result is kept before the first download
+  name: ASYNC_REPORT_RESULT_TTL_SECONDS
+  value: "3600"
+- description: Seconds an async report result is kept after the first download
+  name: ASYNC_REPORT_DOWNLOADED_TTL_SECONDS
+  value: "300"
+- description: Seconds a finished async report job record is kept
+  name: ASYNC_REPORT_RECORD_TTL_SECONDS
+  value: "86400"
 - displayName: Celery log level
   name: CELERY_LOG_LEVEL
   value: INFO
@@ -7299,6 +7646,33 @@ parameters:
   value: refresh_penalty
 - description: change this value to restart worker-refresh-penalty
   name: REDEPLOY_HASH_WORKER_REFRESH_PENALTY
+  value: "000000"
+- displayName: Minimum replicas
+  name: WORKER_REPORT_JOBS_REPLICAS
+  required: true
+  value: "2"
+- displayName: Memory Request
+  name: MEMORY_REQUEST_WORKER_REPORT_JOBS
+  required: true
+  value: 512Mi
+- displayName: Memory Limit
+  name: MEMORY_LIMIT_WORKER_REPORT_JOBS
+  required: true
+  value: 1Gi
+- displayName: CPU Request
+  name: CPU_REQUEST_WORKER_REPORT_JOBS
+  required: true
+  value: 250m
+- displayName: CPU Limit
+  name: CPU_LIMIT_WORKER_REPORT_JOBS
+  required: true
+  value: 500m
+- displayName: Worker Queue
+  name: WORKER_REPORT_JOBS_WORKER_QUEUE
+  required: true
+  value: report_jobs
+- description: change this value to restart worker-report-jobs
+  name: REDEPLOY_HASH_WORKER_REPORT_JOBS
   value: "000000"
 - displayName: Minimum replicas
   name: WORKER_SUMMARY_MIN_REPLICAS

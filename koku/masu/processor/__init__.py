@@ -22,6 +22,7 @@ ALLOWED_COMPRESSIONS = (UNCOMPRESSED, GZIP_COMPRESSED)
 # Unleash flag names. Keep sorted by constant name: new flags then land in different
 # places instead of all appending at the end, which conflicts between concurrent PRs.
 APPLY_TAG_MAPPINGS_FLAG = "cost-management.backend.apply-tag-mappings"
+ASYNC_REPORT_JOBS_FLAG = "cost-management.backend.async-report-jobs"
 CONSTANT_CURRENCY_FLAG = "cost-management.backend.constant-currency"
 COST_BREAKDOWN_RTU_UNLEASH_FLAG = "cost-management.backend.cost_breakdown_rates_to_usage"
 COST_MODEL_WRITE_FREEZE_FLAG = "cost-management.backend.disable-cost-model-writes"  # TODO: Clean up
@@ -47,6 +48,7 @@ OCP_TAG_MAPPING_PRE_ANALYZE_FLAG = "cost-management.backend.ocp_tag_mapping_pre_
 OCP_TAG_MAPPING_STATEMENT_TIMEOUT_FLAG = "cost-management.backend.ocp_tag_mapping_statement_timeout"
 SOURCES_CACHE_TRIGGERS_FLAG = "cost-management.backend.sources_cache_triggers"
 TAG_QUERY_RATE_LIMIT_FLAG = "cost-management.backend.rate-limit-tag-queries"
+TAG_QUERY_RATE_LIMIT_ASYNC_FLAG = "cost-management.backend.rate-limit-tag-queries-async"
 
 
 def is_feature_flag_enabled_by_schema(schema, feature_flag, dev_fallback=False):  # pragma: no cover
@@ -58,9 +60,22 @@ def is_feature_flag_enabled_by_schema(schema, feature_flag, dev_fallback=False):
         return UNLEASH_CLIENT.is_enabled(feature_flag, context)
 
 
+def get_feature_flag_value_by_schema(schema, feature_flag):
+    """Return the value (variant payload) of an enabled feature flag, or None when it has no value."""
+    variant = UNLEASH_CLIENT.get_variant(feature_flag, {"schema": schema})
+    if not variant.get("enabled"):
+        return None
+    return (variant.get("payload") or {}).get("value")
+
+
 def is_currency_discovery_optimization_enabled(schema: str) -> bool:
     """Keep this rollout OFF unless explicitly enabled, including development."""
     return is_feature_flag_enabled_by_schema(schema, CURRENCY_DISCOVERY_OPTIMIZATION_FLAG, dev_fallback=False)
+
+
+def is_async_report_jobs_enabled(schema: str) -> bool:
+    """Allow API clients to run reports as async jobs (SaaS only)."""
+    return not settings.ONPREM and is_feature_flag_enabled_by_schema(schema, ASYNC_REPORT_JOBS_FLAG, dev_fallback=True)
 
 
 def is_apply_tag_mappings_enabled(schema):  # pragma: no cover

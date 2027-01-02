@@ -73,6 +73,14 @@ the test mocks the flag. Mock at the import location used by the code under test
 
 `dev_fallback=True` ≠ ON in production and ≠ ON in CI.
 
+### Flags with a value
+
+`get_feature_flag_value_by_schema(schema, flag)` returns the payload of the flag's variant, or `None` when the flag has
+no value. Check `is_feature_flag_enabled_by_schema` first, define what the flag does without a value, and validate the
+value, because anyone with access to Unleash can enter it. Example: `BaseTagQueryThrottle` in
+[`koku/api/common/throttling.py`](../../koku/api/common/throttling.py). How to set a value:
+[`async-report-jobs.md`](../architecture/async-report-jobs.md#set-a-rate).
+
 ### On-prem
 
 `ONPREM=True` uses `MockUnleashClient`. Set `ONPREM_FLAG_DEFAULTS` only when the

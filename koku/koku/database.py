@@ -43,6 +43,7 @@ from .migration_sql_helpers import find_db_functions_dir
 
 LOG = logging.getLogger(__name__)
 MIGRATION_APP_NAME = "koku_db_migration"
+PRIMARY_DB_ALIAS = "primary"
 
 
 class FKViolation:
@@ -133,6 +134,19 @@ def config():
         db_config["OPTIONS"]["options"] = session_options
 
     return db_config
+
+
+def databases():
+    """Return the Django DATABASES setting.
+
+    A process that uses the read replica as its default database also gets a connection to the primary.
+    Report queries must keep using the default connection; the primary is only for async report jobs.
+    """
+    default = config()
+    primary = CONFIGURATOR.get_primary_database()
+    if primary is None:
+        return {DEFAULT_DB_ALIAS: default}
+    return {DEFAULT_DB_ALIAS: default, PRIMARY_DB_ALIAS: {**default, **primary}}
 
 
 def _session_options():

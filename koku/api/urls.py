@@ -93,6 +93,8 @@ from api.views import OCPTagView
 from api.views import OCPVirtualMachinesView
 from api.views import OCPVolumeView
 from api.views import openapi
+from api.views import ReportJobResultView
+from api.views import ReportJobView
 from api.views import ResourceTypeView
 from api.views import SettingsAWSCategoryKeyView
 from api.views import SettingsDisableAWSCategoryKeyView
@@ -293,6 +295,8 @@ def get_saas_only_urlpatterns():
     """Cloud and OCP-on-cloud customer routes (SaaS only; not registered on-prem)."""
     return [
         path("cloud-accounts/", cloud_accounts, name="cloud-accounts"),
+        path("report-jobs/<uuid:job_id>/", ReportJobView.as_view(), name="report-job"),
+        path("report-jobs/<uuid:job_id>/result/", ReportJobResultView.as_view(), name="report-job-result"),
         path(
             "tags/aws/",
             _cache_view(AWSTagView.as_view(), AWS_CACHE_PREFIX),

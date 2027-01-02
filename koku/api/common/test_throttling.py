@@ -13,6 +13,8 @@ from api.common.throttling import IngressReportsPostThrottle
 from api.common.throttling import OcpReportQueryThrottle
 from api.common.throttling import OcpReportQueryTightenThrottle
 from api.common.throttling import OcpTagQueryThrottle
+from masu.processor import TAG_QUERY_RATE_LIMIT_ASYNC_FLAG
+from masu.processor import TAG_QUERY_RATE_LIMIT_FLAG
 
 
 class OcpTagQueryThrottleParseRateTest(TestCase):
@@ -134,6 +136,50 @@ class OcpTagQueryThrottleGetDateRangeDaysTest(TestCase):
         """When end_date is before start_date, return a negative number of days."""
         params = {"start_date": "2026-06-16", "end_date": "2026-06-15"}
         self.assertLess(OcpTagQueryThrottle._get_date_range_days(params), 0)
+
+
+class TagQueryThrottleRateTest(TestCase):
+    """Tests for the rate in the value of the Unleash flags."""
+
+    def get_rate(self, variant, for_jobs=False):
+        """Return the rate that applies to a heavy tag query, and the flag that provided it."""
+        throttle = AwsTagQueryThrottle()
+        if for_jobs:
+            throttle.use_job_limits()
+        request = Mock()
+        request.user.customer.schema_name = "org123"
+        request.query_params = {
+            "filter[tag:app]": "x",
+            "filter[time_scope_units]": "month",
+            "filter[time_scope_value]": "-1",
+        }
+        with (
+            patch("api.common.throttling.is_feature_flag_enabled_by_schema", return_value=True),
+            patch("masu.processor.UNLEASH_CLIENT.get_variant", return_value=variant) as get_variant,
+        ):
+            self.assertIsNotNone(throttle.get_cache_key(request, None))
+        return (throttle.num_requests, throttle.duration), get_variant.call_args.args[0]
+
+    def test_flag_without_a_value_uses_the_default(self):
+        """A flag that is only on keeps the limit of one query in 12 hours for synchronous reports."""
+        variant = {"name": "disabled", "enabled": False, "feature_enabled": True}
+        self.assertEqual(self.get_rate(variant), ((1, 43200), TAG_QUERY_RATE_LIMIT_FLAG))
+        self.assertEqual(self.get_rate(variant, for_jobs=True), ((1, 3600), TAG_QUERY_RATE_LIMIT_ASYNC_FLAG))
+
+    def test_value_sets_the_rate(self):
+        """The payload of the variant replaces the default."""
+        variant = {"name": "rate", "enabled": True, "payload": {"type": "string", "value": " 5/2H "}}
+        for for_jobs in (False, True):
+            with self.subTest(for_jobs=for_jobs):
+                self.assertEqual(self.get_rate(variant, for_jobs)[0], (5, 7200))
+
+    def test_invalid_value_uses_the_default(self):
+        """A mistake in Unleash must not break reports or remove the limit."""
+        for value in ("", "5", "0/1h", "1/0h", "1/h", "1/12w", "abc", None):
+            with self.subTest(value=value):
+                variant = {"name": "rate", "enabled": True, "payload": {"type": "string", "value": value}}
+                self.assertEqual(self.get_rate(variant)[0], (1, 43200))
+        self.assertEqual(self.get_rate({"name": "rate", "enabled": True})[0], (1, 43200))
 
 
 class AwsTagQueryThrottleGetCacheKeyTest(TestCase):
