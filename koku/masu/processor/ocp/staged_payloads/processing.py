@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+from datetime import date
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -31,6 +32,7 @@ from api.iam.models import Customer
 from api.provider.models import Provider
 from api.settings.utils import get_data_retention_months
 from api.utils import DateHelper
+from api.utils import to_date
 from common.queues import get_customer_queue
 from common.queues import OCPQueue
 from masu.config import Config
@@ -105,7 +107,7 @@ def divide_csv_daily(file_path: os.PathLike, manifest_id: int, hour_dict: dict, 
 
     report_type, _ = utils.detect_type(file_path)
     unique_times = data_frame.interval_start.unique()
-    days = list({cur_dt[:10] for cur_dt in unique_times})
+    days = sorted({cur_dt[:10] for cur_dt in unique_times})
     daily_data_frames = [
         {"data_frame": data_frame[data_frame.interval_start.str.contains(cur_day)], "date": cur_day}
         for cur_day in days
@@ -514,6 +516,16 @@ def _has_invalid_manifest_date(start_date, end_date):
     return _INVALID_MANIFEST_DATE in normalized
 
 
+def _daily_report_dates(manifest_id):
+    """Return the dates of all daily files split from the manifest's reports, across all of its tarballs.
+
+    Empty for operators without daily reports, because their files are not split.
+    """
+    trackers = CostUsageReportManifest.objects.filter(id=manifest_id).values_list("report_tracker", flat=True)
+    # Keys are written by divide_csv_daily: <report type>.<YYYY-MM-DD>.<manifest id>
+    return {date.fromisoformat(prefix.split(".")[1]) for tracker in trackers for prefix in tracker or {}}
+
+
 def summarize_manifest(report_meta, manifest_uuid):
     """Kick off manifest summary when all report files have completed line item processing."""
     manifest_id = report_meta.get("manifest_id")
@@ -554,31 +566,15 @@ def summarize_manifest(report_meta, manifest_uuid):
         return
 
     if not _has_invalid_manifest_date(start_date, end_date):
-        dates = {
-            datetime.strptime(meta["meta_reportdatestart"], "%Y-%m-%d").date()
-            for meta in report_meta["ocp_files_to_process"].values()
-        }
-        min_date = min(dates)
-        max_date = max(dates)
-        # if we cross the month boundary, then we need to create 2 manifests:
-        # 1 for each month so that we summarize all the data correctly within the month bounds
-        if min_date.month != max_date.month:
-            dh = DateHelper()
-            new_report_meta[0]["start"] = min_date
-            new_report_meta[0]["end"] = dh.month_end(min_date)
-
-            new_report_meta.append(
-                {
-                    "schema": schema,
-                    "schema_name": schema,
-                    "provider_type": report_meta.get("provider_type"),
-                    "provider_uuid": report_meta.get("provider_uuid"),
-                    "manifest_id": manifest_id,
-                    "manifest_uuid": manifest_uuid,
-                    "start": dh.month_start(max_date),
-                    "end": max_date,
-                }
-            )
+        # The manifest can claim fewer days than its files contain, and no single file has to have all of them.
+        # summarize_reports splits the range by month.
+        if days := _daily_report_dates(manifest_id):
+            claimed_start, claimed_end = to_date(start_date), to_date(end_date)
+            if claimed_start is None or min(days) < claimed_start:
+                new_report_meta[0]["start"] = min(days)
+            if claimed_end is None or max(days) > claimed_end:
+                new_report_meta[0]["end"] = max(days)
+            context |= {"start_date": new_report_meta[0]["start"], "end_date": new_report_meta[0]["end"]}
 
         # we have valid dates, so we can summarize the payload
         LOG.info(log_json(manifest_uuid, msg="summarizing ocp reports", context=context))

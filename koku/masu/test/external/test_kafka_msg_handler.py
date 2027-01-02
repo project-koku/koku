@@ -1331,22 +1331,22 @@ class KafkaMsgHandlerTest(MasuTestCase):
                 mock_summarize_reports.assert_not_called()
 
     def test_summarize_manifest_dates(self):
-        """Test report summarization."""
-        start_date = date(year=2024, month=6, day=17)
-        end_date = date(year=2024, month=7, day=17)
+        """Test that the summary range covers the days of the files when the manifest claims fewer."""
+        CostUsageReportManifest.objects.filter(id=self.ocp_manifest_id).update(
+            report_tracker={
+                f"pod_usage.2024-06-17.{self.ocp_manifest_id}": 1,
+                f"pod_usage.2024-07-17.{self.ocp_manifest_id}": 1,
+            }
+        )
         report_meta = {
             "schema_name": "test_schema",
-            "manifest_id": "1",
+            "manifest_id": self.ocp_manifest_id,
             "provider_uuid": uuid.uuid4(),
             "provider_type": "OCP",
             "compression": "UNCOMPRESSED",
             "file": "/path/to/file.csv",
             "start": "2024-07-17 17:00:00.000000",
             "end": "2024-07-17 17:00:00.000000",
-            "ocp_files_to_process": {
-                "filename1": {"meta_reportdatestart": str(start_date)},
-                "filename2": {"meta_reportdatestart": str(end_date)},
-            },
         }
         expected_meta = [
             {
@@ -1356,17 +1356,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                 "provider_uuid": report_meta.get("provider_uuid"),
                 "manifest_id": report_meta.get("manifest_id"),
                 "start": date(year=2024, month=6, day=17),
-                "end": date(year=2024, month=6, day=30),
-                "manifest_uuid": "1234",
-            },
-            {
-                "schema": report_meta.get("schema_name"),
-                "schema_name": report_meta.get("schema_name"),
-                "provider_type": report_meta.get("provider_type"),
-                "provider_uuid": report_meta.get("provider_uuid"),
-                "manifest_id": report_meta.get("manifest_id"),
-                "start": date(year=2024, month=7, day=1),
-                "end": date(year=2024, month=7, day=17),
+                "end": report_meta.get("end"),
                 "manifest_uuid": "1234",
             },
         ]
@@ -1981,7 +1971,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                     "masu.processor.ocp.staged_payloads.processing.utils.detect_type",
                     return_value=("storage_usage", None),
                 ):
-                    dates = ["2020-01-01 00:00:00 +UTC", "2020-01-02 00:00:00 +UTC"]
+                    dates = ["2020-01-02 00:00:00 +UTC", "2020-01-01 00:00:00 +UTC"]
                     hour_dict = {"2020-01-01": 1, "2020-01-02": 1}
                     mock_report = {
                         "interval_start": dates,
@@ -1993,7 +1983,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                     daily_files_again = processing.divide_csv_daily(file_path, self.ocp_manifest_id, hour_dict)
                     self.assertNotEqual([], daily_files)
                     self.assertEqual(len(daily_files), 2)
-                    expected_dates = [datetime.strptime(date[:10], "%Y-%m-%d") for date in dates]
+                    expected_dates = [datetime.strptime(date[:10], "%Y-%m-%d") for date in sorted(dates)]
                     gen_files = [
                         f"storage_usage.2020-01-01.{self.ocp_manifest_id}.0.csv",
                         f"storage_usage.2020-01-02.{self.ocp_manifest_id}.0.csv",
@@ -2002,8 +1992,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                         {"filepath": Path(td, gen_file), "date": expected_dates[i], "num_hours": 1}
                         for i, gen_file in enumerate(gen_files)
                     ]
-                    for expected_item in expected:
-                        self.assertIn(expected_item, daily_files)
+                    self.assertEqual(daily_files, expected)
                     gen_files_again = [
                         f"storage_usage.2020-01-01.{self.ocp_manifest_id}.1.csv",
                         f"storage_usage.2020-01-02.{self.ocp_manifest_id}.1.csv",
@@ -2012,8 +2001,7 @@ class KafkaMsgHandlerTest(MasuTestCase):
                         {"filepath": Path(td, gen_file), "date": expected_dates[i], "num_hours": 1}
                         for i, gen_file in enumerate(gen_files_again)
                     ]
-                    for expected_item in expected_again:
-                        self.assertIn(expected_item, daily_files_again)
+                    self.assertEqual(daily_files_again, expected_again)
                     manifest = CostUsageReportManifest.objects.get(id=self.ocp_manifest_id)
                     self.assertEqual(manifest.report_tracker[f"storage_usage.2020-01-01.{self.ocp_manifest_id}"], 2)
                     self.assertEqual(manifest.report_tracker[f"storage_usage.2020-01-02.{self.ocp_manifest_id}"], 2)

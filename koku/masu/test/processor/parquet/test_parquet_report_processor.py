@@ -336,6 +336,87 @@ class TestParquetReportProcessor(MasuTestCase):
             result = self.report_processor_gcp.convert_to_parquet()
             self.assertTrue(result)
 
+    def test_non_ocp_already_processed_stops_conversion(self):
+        """Only OCP splits have per-day coverage metadata."""
+        processor = self.report_processor
+        processor.split_files = [Path("first.csv"), Path("second.csv")]
+        with (
+            patch.object(processor, "_delete_old_data", side_effect=ReportsAlreadyProcessed) as check,
+            patch.object(processor, "convert_csv_to_parquet") as convert,
+            self.assertRaises(ReportsAlreadyProcessed),
+        ):
+            processor.convert_to_parquet()
+        check.assert_called_once_with(processor.split_files[0])
+        convert.assert_not_called()
+
+    def test_ocp_multiday_conversion(self):
+        """Only days with improved coverage are written and marked cleared, in either input order."""
+        covered = Path(f"pod_usage.2023-01-01.{self.ocp_manifest_id}.0.csv")
+        new = Path(f"pod_usage.2023-01-02.{self.ocp_manifest_id}.0.csv")
+        metadata = {
+            covered.stem: {"meta_reportdatestart": "2023-01-01", "meta_reportnumhours": "2"},
+            new.stem: {"meta_reportdatestart": "2023-01-02", "meta_reportnumhours": "24"},
+        }
+        manifests = CostUsageReportManifest.objects.filter(id=self.ocp_manifest_id)
+        cases = (([covered, new], False), ([new, covered], False), ([covered, new], True), ([covered], True))
+        for onprem in (False, True):
+            backend = "_delete_old_data_postgres" if onprem else "_delete_old_data_trino"
+            for files, all_covered in cases:
+                processor = ParquetReportProcessor(
+                    schema_name=self.schema,
+                    report_path=self.report_path,
+                    provider_uuid=self.ocp_provider_uuid,
+                    provider_type=Provider.PROVIDER_OCP,
+                    manifest_id=self.ocp_manifest_id,
+                    context={
+                        "tracing_id": self.tracing_id,
+                        "start_date": self.today,
+                        "split_files": files,
+                        "ocp_files_to_process": metadata,
+                    },
+                )
+                manifests.update(operator_daily_reports=True, s3_parquet_cleared_tracker={})
+                outcomes = [ReportsAlreadyProcessed if all_covered or f == covered else None for f in files]
+                with (
+                    self.subTest(onprem=onprem, files=files, all_covered=all_covered),
+                    override_settings(ONPREM=onprem),
+                    patch.object(ParquetReportProcessor, "report_type", "pod_usage"),
+                    patch.object(processor, backend, side_effect=outcomes) as check,
+                    patch.object(
+                        processor, "convert_csv_to_parquet", return_value=(new.stem, [], [], True)
+                    ) as convert,
+                    patch.object(processor, "handle_daily_frames_postgres") as postgres,
+                    patch.object(processor, "create_daily_parquet") as parquet,
+                    patch.object(processor, "_deduplicate_after_write") as deduplicate,
+                    self.assertLogs("masu.processor.parquet.parquet_report_processor", level="INFO") as logs,
+                ):
+                    if all_covered:
+                        with self.assertRaises(ReportsAlreadyProcessed):
+                            processor.convert_to_parquet()
+                        convert.assert_not_called()
+                        postgres.assert_not_called()
+                        parquet.assert_not_called()
+                        deduplicate.assert_not_called()
+                    else:
+                        self.assertTrue(processor.convert_to_parquet())
+                        convert.assert_called_once_with(new)
+                        if onprem:
+                            postgres.assert_called_once_with([], processor.get_metadata(new.stem))
+                            parquet.assert_not_called()
+                            deduplicate.assert_not_called()
+                        else:
+                            parquet.assert_called_once_with(new.stem, [])
+                            deduplicate.assert_called_once_with(new)
+                            postgres.assert_not_called()
+                    self.assertEqual([call.args[0] for call in check.call_args_list], files)
+                    skips = [r.msg for r in logs.records if "reportnumhours" in r.msg]
+                    expected_skips = [("2023-01-01", "2")]
+                    if all_covered and new in files:
+                        expected_skips.append(("2023-01-02", "24"))
+                    self.assertEqual([(s["reportdatestart"], s["reportnumhours"]) for s in skips], expected_skips)
+                    expected = {} if all_covered else {f"pod_usage.2023-01-02.{self.ocp_manifest_id}": True}
+                    self.assertEqual(manifests.get().s3_parquet_cleared_tracker, expected)
+
     @patch("masu.processor.parquet.parquet_report_processor.os.path.exists")
     @patch("masu.processor.parquet.parquet_report_processor.os.remove")
     @patch("masu.processor._tasks.process.CostUsageReportStatus.objects")

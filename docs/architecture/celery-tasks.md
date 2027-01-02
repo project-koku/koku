@@ -100,8 +100,9 @@ This document provides a comprehensive map of all Celery tasks used in the Koku 
 
 **Workflow**:
 1. Deduplicates reports by provider
-2. Determines date ranges for summarization
-3. Triggers `update_summary_tables` for each time period
+2. Determines date ranges for summarization. For OCP, the range covers the dates claimed by the manifest and
+   the dates of all daily files split from it, which can be more than the manifest claims
+3. Triggers `update_summary_tables` for each month in the range
 
 ---
 
