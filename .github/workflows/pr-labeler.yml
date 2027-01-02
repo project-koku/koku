@@ -47,6 +47,12 @@ jobs:
         env:
           CHANGED_FILES_JSON: ${{ steps.changed-files.outputs.all_changed_and_modified_files }}
           CHANGED_FILES_OUTCOME: ${{ steps.changed-files.outcome }}
+          # MintMaker requests the on-prem check in renovate.json.
+          SKIP_MINTMAKER_ONPREM_SMOKES: >-
+            ${{ github.event.pull_request.base.ref == 'main' &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                github.event.pull_request.user.login == 'red-hat-konflux[bot]' &&
+                startsWith(github.event.pull_request.head.ref, 'konflux/mintmaker/') }}
         run: |
           set -o pipefail
           if [ "$CHANGED_FILES_OUTCOME" != "success" ]; then

@@ -25,6 +25,7 @@ EOF
 # .dockerignore. Never check out or execute files from the pull request.
 python3 - "$context" "$tmp_dir/require-smokes" "$tmp_dir/changed-files.json" <<'PY'
 import json
+import os
 import pathlib
 import sys
 
@@ -40,6 +41,8 @@ forced_paths = {
     "deploy/clowdapp.yaml",
     "librdkafka",
 }
+onprem_build_requirements = {"requirements-build.txt", "requirements-build-1.txt", "requirements-build-2.txt"}
+skip_onprem_smokes = os.environ.get("SKIP_MINTMAKER_ONPREM_SMOKES") == "true"
 validated_paths = []
 for changed_file in changed_files:
     if not isinstance(changed_file, str) or "\x00" in changed_file:
@@ -48,6 +51,8 @@ for changed_file in changed_files:
     path_parts = changed_file.split("/")
     if changed_file.startswith("/") or any(part in {"", ".", ".."} for part in path_parts):
         raise ValueError(f"changed file path is unsafe: {changed_file!r}")
+    if skip_onprem_smokes and (changed_file in onprem_build_requirements or path_parts[0] == "librdkafka"):
+        continue
     validated_paths.append((changed_file, path_parts))
 
 if any(
