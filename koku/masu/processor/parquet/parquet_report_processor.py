@@ -87,6 +87,7 @@ class ParquetReportProcessor:
             self.invoice_month_date = self.dh.invoice_month_start(invoice_month).date()
         self.trino_table_exists = {}
         self.files_to_remove = []
+        self.written_s3_paths = set()
         self.ingress_reports = ingress_reports
         self.ingress_reports_uuid = ingress_reports_uuid
 
@@ -444,11 +445,14 @@ class ParquetReportProcessor:
 
         if not processor.schema_exists():
             processor.create_schema()
-        if not processor.table_exists():
+        table_exists = processor.table_exists()
+        if not table_exists:
             processor.create_table(column_names)
         self.trino_table_exists[self.trino_table_exists_key] = True
         processor.get_or_create_postgres_partition(bill_date=self.bill_date)
-        processor.sync_hive_partitions()
+        table_prefix = f"{processor._s3_path}/source="
+        written_paths = {path for path in self.written_s3_paths if path.startswith(table_prefix)}
+        processor.sync_hive_partitions(written_paths, force=not table_exists)
 
         if not daily:
             processor.create_bill(bill_date=self.bill_date)
@@ -629,6 +633,7 @@ class ParquetReportProcessor:
                 copy_data_to_s3_bucket(
                     self.tracing_id, s3_path, file_name, fin, metadata=metadata, context=self.error_context
                 )
+                self.written_s3_paths.add(s3_path)
                 LOG.info(
                     log_json(self.tracing_id, msg="file sent to s3", context=self.error_context, file_name=file_path)
                 )

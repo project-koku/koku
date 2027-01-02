@@ -144,6 +144,60 @@ class ReportParquetProcessorBaseTest(MasuTestCase):
         expected_sql = f"CALL system.sync_partition_metadata('{self.schema_name}', '{self.table_name}', 'FULL')"
         mock_execute.assert_called_once_with(expected_sql, self.schema_name, caller="sync_hive_partitions")
 
+    def _sync_with_flag(self, paths, *, enabled=True, result=(), cache=None, **kwargs):
+        """Run sync_hive_partitions against an in-memory cache and return the executed SQL statements."""
+        cache = {} if cache is None else cache
+        base = "masu.processor.report_parquet_processor_base"
+        with (
+            patch(f"{base}.is_skip_repeat_trino_partition_sync_enabled", return_value=enabled),
+            patch(f"{base}.get_value_from_cache", side_effect=cache.get),
+            patch(f"{base}.set_value_in_cache", side_effect=cache.__setitem__),
+            patch.object(self.processor, "_execute_trino_sql_with_retries", return_value=result) as mock_execute,
+        ):
+            self.processor.sync_hive_partitions(paths, **kwargs)
+        return [c.args[0] for c in mock_execute.call_args_list]
+
+    def test_sync_hive_partitions_flag_on_skips_registered_paths(self):
+        """A second sync of the same S3 path is skipped, and a new path is synced."""
+        cache = {}
+        add_sql = f"CALL system.sync_partition_metadata('{self.schema_name}', '{self.table_name}', 'ADD')"
+        path = "data/source=a/year=2024/month=01"
+        self.assertEqual(self._sync_with_flag({path}, cache=cache), [add_sql])
+        self.assertEqual(self._sync_with_flag({path}, cache=cache), [])
+        other = "data/source=a/year=2024/month=02"
+        self.assertEqual(self._sync_with_flag({path, other}, cache=cache), [add_sql])
+        self.assertEqual(self._sync_with_flag({other}, cache=cache), [])
+
+    def test_sync_hive_partitions_flag_on_failed_sync_is_not_recorded(self):
+        """A failed sync must be attempted again for the next file."""
+        cache = {}
+        self.assertEqual(len(self._sync_with_flag({"p"}, cache=cache, result=None)), 1)
+        self.assertEqual(cache, {})
+        self.assertEqual(len(self._sync_with_flag({"p"}, cache=cache)), 1)
+
+    def test_sync_hive_partitions_flag_on_always_syncs_when_unsure(self):
+        """Unknown paths and a newly created table always sync."""
+        cache = {}
+        self._sync_with_flag({"p"}, cache=cache)
+        self.assertEqual(len(self._sync_with_flag(set(), cache=cache)), 1)
+        self.assertEqual(len(self._sync_with_flag(None, cache=cache)), 1)
+        self.assertEqual(len(self._sync_with_flag({"p"}, cache=cache, force=True)), 1)
+
+    def test_sync_hive_partitions_flag_off_always_runs_full_sync(self):
+        """With the flag off, every call runs a FULL sync and nothing is cached."""
+        cache = {}
+        full_sql = f"CALL system.sync_partition_metadata('{self.schema_name}', '{self.table_name}', 'FULL')"
+        for _ in range(2):
+            self.assertEqual(self._sync_with_flag({"p"}, enabled=False, cache=cache), [full_sql])
+        self.assertEqual(cache, {})
+
+    def test_sync_hive_partitions_paths_are_scoped_to_the_table(self):
+        """The same path recorded for one table does not skip the sync of another table."""
+        cache = {}
+        self._sync_with_flag({"p"}, cache=cache)
+        self.processor._table_name = "other_table"
+        self.assertEqual(len(self._sync_with_flag({"p"}, cache=cache)), 1)
+
     def _mock_trino_accessor(self, mock_accessor, mock_cursor):
         """Configure mock_accessor to return mock_cursor through the connection context managers."""
         mock_conn = MagicMock()
@@ -158,7 +212,7 @@ class ReportParquetProcessorBaseTest(MasuTestCase):
     ):
         """Given a TrinoQueryError on every attempt,
         when _execute_trino_sql_with_retries is called with max_retries=2,
-        then it retries 2 times (3 total attempts), sleeps between each, and returns [].
+        then it retries 2 times (3 total attempts), sleeps between each, and returns None.
         """
         mock_cursor = MagicMock()
         trino_error = TrinoQueryError(
@@ -171,7 +225,7 @@ class ReportParquetProcessorBaseTest(MasuTestCase):
             result = self.processor._execute_trino_sql_with_retries(
                 "SELECT 1", self.schema_name, caller="test", max_retries=2
             )
-        self.assertEqual(result, [])
+        self.assertIsNone(result)
         self.assertEqual(mock_cursor.execute.call_count, 3)
         # Backoff is 2**attempt + 0.5: attempt 0 -> 1.5, attempt 1 -> 2.5
         self.assertEqual(mock_sleep.call_args_list, [call(1.5), call(2.5)])
@@ -188,7 +242,7 @@ class ReportParquetProcessorBaseTest(MasuTestCase):
     def test_execute_trino_sql_with_retries_no_retry_on_non_retryable_errors(self, mock_accessor, mock_sleep):
         """Given a non-retryable error (ProgrammingError or Django Error),
         when _execute_trino_sql_with_retries is called,
-        then it logs the error and returns [] without retrying.
+        then it logs the error and returns None without retrying.
         """
         cases = [
             {"error": ProgrammingError("bad sql"), "log_level": "WARNING"},
@@ -206,7 +260,7 @@ class ReportParquetProcessorBaseTest(MasuTestCase):
                     result = self.processor._execute_trino_sql_with_retries(
                         "SELECT 1", self.schema_name, caller="test", max_retries=2
                     )
-                self.assertEqual(result, [])
+                self.assertIsNone(result)
                 self.assertEqual(mock_cursor.execute.call_count, 1)
                 non_retryable_logs = [o for o in cm.output if "non-retryable error" in o]
                 self.assertEqual(len(non_retryable_logs), 1)
@@ -219,7 +273,7 @@ class ReportParquetProcessorBaseTest(MasuTestCase):
     def test_execute_trino_sql_with_retries_no_retry_on_unknown_trino_error(self, mock_accessor, mock_sleep):
         """Given a TrinoQueryError with an error_name not in the retryable allowlist,
         when _execute_trino_sql_with_retries is called,
-        then it logs ERROR with the error_name and returns [] without retrying.
+        then it logs ERROR with the error_name and returns None without retrying.
         """
         trino_error = TrinoQueryError({"errorName": "SYNTAX_ERROR", "message": "unexpected token"})
         mock_cursor = MagicMock()
@@ -230,7 +284,7 @@ class ReportParquetProcessorBaseTest(MasuTestCase):
             result = self.processor._execute_trino_sql_with_retries(
                 "SELECT 1", self.schema_name, caller="test", max_retries=2
             )
-        self.assertEqual(result, [])
+        self.assertIsNone(result)
         self.assertEqual(mock_cursor.execute.call_count, 1)
         mock_sleep.assert_not_called()
         error_logs = [o for o in cm.output if "non-retryable TrinoQueryError" in o]

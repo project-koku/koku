@@ -15,6 +15,7 @@ from django_tenants.utils import schema_context
 
 from api.common import log_json
 from api.models import Provider
+from koku.cache import build_trino_partition_synced_key
 from koku.cache import build_trino_schema_exists_key
 from koku.cache import build_trino_table_exists_key
 from koku.cache import get_value_from_cache
@@ -23,6 +24,7 @@ from koku.pg_partition import get_or_create_partition
 from koku.reportdb_accessor import ColumnType
 from koku.reportdb_accessor import get_report_db_accessor
 from koku.trino_compat import TrinoQueryError
+from masu.processor import is_skip_repeat_trino_partition_sync_enabled
 from masu.util.common import strip_characters_from_column_name
 from reporting.models import PartitionedTable
 from reporting.models import TenantAPIProvider
@@ -214,8 +216,10 @@ class ReportParquetProcessorBase:
         """Execute Trino SQL with retries on known transient TrinoQueryError exceptions.
 
         Only errors in _RETRYABLE_TRINO_ERRORS are retried with exponential backoff.
-        Unknown TrinoQueryErrors are logged at ERROR (with error_name) and return [] immediately.
-        ProgrammingError and Django Error are also non-retryable and return [] immediately.
+        Unknown TrinoQueryErrors are logged at ERROR (with error_name) and return None immediately.
+        ProgrammingError and Django Error are also non-retryable and return None immediately.
+
+        Returns the rows on success, or None when the statement did not succeed.
         """
         for attempt in range(max_retries + 1):
             try:
@@ -242,7 +246,7 @@ class ReportParquetProcessorBase:
                         ),
                         exc_info=err,
                     )
-                    return []
+                    return None
                 if attempt < max_retries:
                     backoff = min(2**attempt, 30) + random.uniform(0, 1)
                     LOG.warning(
@@ -274,7 +278,7 @@ class ReportParquetProcessorBase:
                     ),
                     exc_info=err,
                 )
-                return []
+                return None
             except Error as err:
                 LOG.error(
                     log_json(
@@ -284,11 +288,40 @@ class ReportParquetProcessorBase:
                     ),
                     exc_info=err,
                 )
-                return []
-        return []
+                return None
+        return None
 
-    def sync_hive_partitions(self):
-        """Sync hive partition metadata."""
+    def sync_hive_partitions(self, written_paths=None, force=False):
+        """Sync hive partition metadata.
+
+        By default every call runs a FULL sync, which adds new partitions and drops those without files.
+
+        With the skip-repeat flag enabled, the sync is skipped when all the partitions just written to are
+        known to be registered. This relies on syncs never dropping a partition: a FULL sync for one source
+        can drop the partition of another source while its files are being replaced, and a skipped sync would
+        not add it back. The flag therefore also switches the sync to ADD mode.
+
+        Args:
+            written_paths: S3 paths of the partitions written to. The sync always runs when there are none.
+            force: Always run the sync, e.g. because the table was just created.
+        """
+        skip_repeats = is_skip_repeat_trino_partition_sync_enabled(self._schema_name)
+        keys = []
+        if skip_repeats:
+            keys = [
+                build_trino_partition_synced_key(self._schema_name, self._table_name, path)
+                for path in written_paths or ()
+            ]
+            if keys and not force and all(get_value_from_cache(key) for key in keys):
+                LOG.info(
+                    log_json(
+                        msg="skipping trino/hive partition sync, partitions already registered",
+                        schema=self._schema_name,
+                        table=self._table_name,
+                    )
+                )
+                return
+
         LOG.info(
             log_json(
                 msg="syncing trino/hive partitions",
@@ -296,9 +329,13 @@ class ReportParquetProcessorBase:
                 table=self._table_name,
             )
         )
-        sql = "CALL system.sync_partition_metadata('" f"{self._schema_name}', " f"'{self._table_name}', " "'FULL')"
+        mode = "ADD" if skip_repeats else "FULL"
+        sql = f"CALL system.sync_partition_metadata('{self._schema_name}', '{self._table_name}', '{mode}')"
         LOG.info(sql)
-        self._execute_trino_sql_with_retries(sql, self._schema_name, caller="sync_hive_partitions")
+        result = self._execute_trino_sql_with_retries(sql, self._schema_name, caller="sync_hive_partitions")
+        if result is not None:
+            for key in keys:
+                set_value_in_cache(key, True)
 
     def write_to_self_hosted_table(self, data_frame, metadata):
         """Write dataframe to self-hosted PostgreSQL table.

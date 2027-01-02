@@ -45,6 +45,7 @@ OCP_TAG_MAPPING_DIAGNOSTICS_FLAG = "cost-management.backend.ocp_tag_mapping_diag
 OCP_TAG_MAPPING_MATERIALIZED_CANDIDATES_FLAG = "cost-management.backend.ocp_tag_mapping_materialized_candidates"
 OCP_TAG_MAPPING_PRE_ANALYZE_FLAG = "cost-management.backend.ocp_tag_mapping_pre_analyze"
 OCP_TAG_MAPPING_STATEMENT_TIMEOUT_FLAG = "cost-management.backend.ocp_tag_mapping_statement_timeout"
+SKIP_REPEAT_TRINO_PARTITION_SYNC_FLAG = "cost-management.backend.skip-repeat-trino-partition-sync"
 SOURCES_CACHE_TRIGGERS_FLAG = "cost-management.backend.sources_cache_triggers"
 TAG_QUERY_RATE_LIMIT_FLAG = "cost-management.backend.rate-limit-tag-queries"
 
@@ -61,6 +62,11 @@ def is_feature_flag_enabled_by_schema(schema, feature_flag, dev_fallback=False):
 def is_currency_discovery_optimization_enabled(schema: str) -> bool:
     """Keep this rollout OFF unless explicitly enabled, including development."""
     return is_feature_flag_enabled_by_schema(schema, CURRENCY_DISCOVERY_OPTIMIZATION_FLAG, dev_fallback=False)
+
+
+def is_skip_repeat_trino_partition_sync_enabled(schema: str) -> bool:  # pragma: no cover
+    """Skip Trino partition syncs that cannot add a partition. OFF unless explicitly enabled."""
+    return is_feature_flag_enabled_by_schema(schema, SKIP_REPEAT_TRINO_PARTITION_SYNC_FLAG, dev_fallback=False)
 
 
 def is_apply_tag_mappings_enabled(schema):  # pragma: no cover
