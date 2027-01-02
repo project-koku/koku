@@ -84,7 +84,7 @@ SELECT
     {%- if value_rates is defined and value_rates %}
     CASE
         {%- for value, rate in value_rates.items() %}
-        WHEN json_extract_scalar(lids.pod_labels, '$.{{ tag_key|sqlsafe }}') = {{value}}
+        WHEN element_at(CAST(lids.pod_labels AS MAP(VARCHAR, VARCHAR)), {{tag_key}}) = {{value}}
         THEN max(vm_usage.vm_cpu_cores) * CAST({{rate}} AS DECIMAL(33, 15)) * max(vm_usage.vm_interval_hours)
         {%- endfor %}
         {%- if default_rate is defined %}
@@ -117,11 +117,11 @@ WHERE
         OR lids.cost_model_rate_type NOT IN ('Infrastructure', 'Supplementary')
     )
 {%- if default_rate is defined %}
-    AND json_extract(lids.pod_labels, '$.{{ tag_key|sqlsafe }}') IS NOT NULL
+    AND element_at(CAST(lids.pod_labels AS MAP(VARCHAR, VARCHAR)), {{tag_key}}) IS NOT NULL
 {%- else %}
     AND (
         {%- for value, rate in value_rates.items() %}
-            {%- if not loop.first %} OR {%- endif %} json_extract_scalar(lids.pod_labels, '$.{{ tag_key|sqlsafe }}') = {{value}}
+            {%- if not loop.first %} OR {%- endif %} element_at(CAST(lids.pod_labels AS MAP(VARCHAR, VARCHAR)), {{tag_key}}) = {{value}}
         {%- if loop.last %} ) {%- endif %}
         {%- endfor %}
 {%- endif %}

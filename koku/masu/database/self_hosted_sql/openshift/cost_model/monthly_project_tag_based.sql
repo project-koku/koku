@@ -21,7 +21,7 @@ WITH filtered_data as (
         {%- if value_rates is defined and value_rates %}
         CASE
             {%- for value, rate in value_rates.items() %}
-            WHEN nsp.namespace_labels::jsonb->>'{{ tag_key|sqlsafe }}' = {{value}}
+            WHEN nsp.namespace_labels::jsonb->>{{tag_key}} = {{value}}
             THEN CAST({{rate}} AS DECIMAL(33, 15)) / {{amortized_denominator}}
             {%- endfor %}
             {%- if default_rate is defined %}
@@ -52,11 +52,11 @@ WITH filtered_data as (
         and nsp.usage_start >= DATE({{start_date}})
         and nsp.usage_start <= DATE({{end_date}})
         {%- if default_rate is defined %}
-            AND nsp.namespace_labels::jsonb->>'{{ tag_key|sqlsafe }}' IS NOT NULL
+            AND nsp.namespace_labels::jsonb->>{{tag_key}} IS NOT NULL
         {%- else %}
             AND (
                 {%- for value, rate in value_rates.items() %}
-                    {%- if not loop.first %} OR {%- endif %} nsp.namespace_labels::jsonb->>'{{ tag_key|sqlsafe }}' = {{value}}
+                    {%- if not loop.first %} OR {%- endif %} nsp.namespace_labels::jsonb->>{{tag_key}} = {{value}}
                 {%- if loop.last %} ) {%- endif %}
                 {%- endfor %}
         {%- endif %}

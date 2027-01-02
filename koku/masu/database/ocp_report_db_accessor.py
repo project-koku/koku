@@ -1357,7 +1357,10 @@ AND (month = {{month_no_zero}} OR month = {{month}})
             sql_params["unallocated_cost_model_volume_cost"] = unallocated_volume_case
 
         LOG.info(log_json(msg="populating tag costs", context=ctx))
-        self._prepare_and_execute_raw_sql_query(table_name, sql, sql_params, operation="INSERT")
+        # JinjaSQL binds the outer template. The generated CASE fragments already
+        # contain named placeholders, so pass their values to the same cursor.
+        query, bindings = self.prepare_query(sql, sql_params)
+        self._execute_raw_sql_query(table_name, query, sql_params=bindings | case_dict["params"], operation="INSERT")
 
     def populate_vm_usage_costs(
         self,

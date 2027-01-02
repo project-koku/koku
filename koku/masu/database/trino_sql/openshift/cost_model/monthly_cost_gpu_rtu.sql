@@ -87,7 +87,7 @@ SELECT
     {%- elif value_rates is defined %}
     CASE
         {%- for value, value_rate in value_rates.items() %}
-        WHEN gpu.gpu_model_name = '{{value | sqlsafe}}'
+        WHEN gpu.gpu_model_name = {{value}}
         THEN (CAST({{value_rate}} AS decimal(24,9)) / CAST({{amortized_denominator}} AS decimal(24,9))) * (gpu.gpu_pod_uptime / 86400.0) *
             CASE
                 WHEN gpu.mig_slice_count IS NOT NULL AND gpu.gpu_max_slices IS NOT NULL AND gpu.gpu_max_slices > 0
@@ -126,7 +126,7 @@ WHERE date(gpu.interval_start) >= DATE({{start_date}})
   AND gpu.source = {{source_uuid | string}}
   AND gpu.year = {{year}}
   AND gpu.month = {{month}}
-  AND gpu.gpu_vendor_name LIKE '{{tag_key | sqlsafe}}%'
+  AND gpu.gpu_vendor_name LIKE concat({{tag_key}}, '%')
 ;
 
 INSERT INTO postgres.{{schema | sqlsafe}}.rates_to_usage (
@@ -191,7 +191,7 @@ WITH cte_unutilized_uptime_hours AS (
             AND gpu.month = {{month}}
             AND date(gpu.interval_start) >= DATE({{start_date}})
             AND date(gpu.interval_start) <= DATE({{end_date}})
-            AND gpu.gpu_vendor_name LIKE '{{tag_key | sqlsafe}}%'
+            AND gpu.gpu_vendor_name LIKE concat({{tag_key}}, '%')
         GROUP BY gpu.node, gpu.gpu_model_name, DATE(gpu.interval_start)
     ) AS gpu
         ON gpu.node = node_ut.node
@@ -241,7 +241,7 @@ SELECT
     {%- elif value_rates is defined %}
     CASE
         {%- for value, value_rate in value_rates.items() %}
-        WHEN hrs.model = '{{value | sqlsafe}}'
+        WHEN hrs.model = {{value}}
         THEN (CAST({{value_rate}} AS decimal(24,9)) / CAST({{amortized_denominator}} * 24 * hrs.max_slices_per_gpu AS decimal(24,9))) * hrs.unutilized_uptime
         {%- endfor %}
         {%- if default_rate is defined %}
