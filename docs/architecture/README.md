@@ -194,6 +194,7 @@ Output: proposed new/changed markdown files only (no application code unless ask
 | Document | Summary |
 |----------|---------|
 | [`mig-gpu-support.md`](mig-gpu-support.md) | MIG GPU cost tracking, allocation, distribution, API, testing |
+| [`ocp-idempotent-report-processing.md`](ocp-idempotent-report-processing.md) | OCP report files processed more than once: payload processing lock and idempotent Parquet/PostgreSQL writes (COST-8751) |
 
 ---
 
