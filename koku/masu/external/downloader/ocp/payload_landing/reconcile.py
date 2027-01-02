@@ -123,7 +123,7 @@ def reconcile_ingress_staging():
     _register_pending_markers(now)
     _fail_exhausted_expired_leases(now)
     rows = _claimable_rows(now)
-    LOG.info(log_json(msg="reconciling staged ingress payloads", count=len(rows)))
+    LOG.info(log_json(msg="reconciling staged ingress payloads", count=len(rows), jira="COST-8282"))
     for row in rows:
         request_id = row["request_id"]
         context = {"org_id": row["org_id"], "account": row["account"]}

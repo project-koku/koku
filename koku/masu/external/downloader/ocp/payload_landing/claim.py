@@ -76,7 +76,9 @@ def claim_ingress_staging_row(request_id, now=None):
     )
     if not updated:
         return None
-    return IngressStagingPayload.objects.get(request_id=request_id)
+    row = IngressStagingPayload.objects.get(request_id=request_id)
+    LOG.info(log_json(request_id, msg="ingress staging claim won", attempts=row.attempts, jira="COST-8282"))
+    return row
 
 
 def ingress_claim_held(request_id, claim_token):
