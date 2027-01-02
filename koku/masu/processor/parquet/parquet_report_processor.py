@@ -8,6 +8,7 @@ import logging
 import os
 from functools import cached_property
 from pathlib import Path
+from time import perf_counter
 
 import pandas as pd
 from dateutil import parser
@@ -770,6 +771,23 @@ class ParquetReportProcessor:
         if reportnumhours is None or reportdatestart is None:
             return
 
+        dedup_started = perf_counter()
+        dedup_context = {
+            **self.error_context,
+            "filename": filename.name,
+            "manifest_id": str(self.manifest_id),
+            "report_type": self.report_type,
+            "reportdatestart": reportdatestart,
+        }
+        LOG.info(
+            log_json(
+                self.tracing_id,
+                msg="OCP parquet post-write dedup started",
+                context=dedup_context,
+                reportnumhours=reportnumhours,
+            )
+        )
+
         s3_paths = [
             self.parquet_path_s3,
             self.parquet_daily_path_s3,
@@ -782,22 +800,27 @@ class ParquetReportProcessor:
             current_manifest_id=str(self.manifest_id),
             current_reportnumhours=reportnumhours,
             reportdatestart=reportdatestart,
-            context=self.error_context,
+            context=dedup_context,
         )
 
+        delete_elapsed_ms = 0.0
         if keys_to_delete:
-            delete_s3_objects(self.tracing_id, keys_to_delete, self.error_context)
+            delete_started = perf_counter()
+            delete_s3_objects(self.tracing_id, keys_to_delete, dedup_context)
+            delete_elapsed_ms = round((perf_counter() - delete_started) * 1000, 3)
 
         LOG.info(
             log_json(
                 self.tracing_id,
                 msg="OCP parquet post-write dedup complete",
-                context=self.error_context,
+                context=dedup_context,
                 manifest_id=str(self.manifest_id),
                 report_type=self.report_type,
                 reportdatestart=reportdatestart,
                 reportnumhours=reportnumhours,
                 files_deleted=len(keys_to_delete),
+                delete_elapsed_ms=delete_elapsed_ms,
+                total_elapsed_ms=round((perf_counter() - dedup_started) * 1000, 3),
             )
         )
 
