@@ -12,13 +12,18 @@ import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import ModuleType
+from unittest.mock import MagicMock
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import DatabaseError
+from django.db import IntegrityError
+from django.db import OperationalError as DbOperationalError
 from django.test import override_settings
 from django.test import TestCase
 from django.urls import clear_url_caches
+from django.utils import timezone
 from kombu.exceptions import OperationalError
 from model_bakery import baker
 
@@ -27,6 +32,8 @@ from api.provider.models import ProviderAuthentication
 from api.provider.models import Sources
 from masu.processor.ocp.staged_payloads import processing
 from masu.util.aws.common import UploadError
+from reporting_common.models import IngressStagingPayload
+from reporting_common.models import IngressStagingState
 
 UPLOAD_URL = "/api/ingress/v1/upload"
 REPORT_TYPE = "application/vnd.redhat.hccm.tar+tgz"
@@ -46,11 +53,11 @@ def make_identity(org=ORG, account=ACCOUNT):
     return base64.b64encode(json.dumps({"identity": identity}).encode()).decode()
 
 
-def make_report(cluster=CLUSTER, *, manifest=True, file_count=1, duplicate=False, dates=None):
+def make_report(cluster=CLUSTER, *, manifest=True, file_count=1, duplicate=False, dates=None, report_uuid=None):
     stream = io.BytesIO()
     manifest_bytes = json.dumps(
         {
-            "uuid": str(uuid4()),
+            "uuid": report_uuid or str(uuid4()),
             "cluster_id": cluster,
             "date": "2026-12-01T00:00:00Z",
             "files": ["usage0.csv"],
@@ -94,7 +101,7 @@ def finish_archive(*entries):
     return gzip.compress(b"".join(entries) + bytes(2 * tarfile.BLOCKSIZE))
 
 
-@override_settings(ONPREM=True, ONPREM_DIRECT_UPLOAD=True, SCHEMA_SUFFIX="")
+@override_settings(ONPREM=True, ONPREM_DIRECT_UPLOAD=True, SCHEMA_SUFFIX="", DEVELOPMENT_IDENTITY=None)
 class OnPremUploadTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -204,6 +211,167 @@ class OnPremUploadTests(TestCase):
                 self.broker.assert_called_once()
                 self.assertEqual(self.broker.call_args.kwargs["args"], [request_id])
                 self.rbac.assert_not_called()
+                # The lock row owns the staged tar, so stale-lock cleanup
+                # cannot delete it while the marker waits for registration.
+                row = IngressStagingPayload.objects.get(request_id=request_id)
+                self.assertEqual(row.s3_key, report_key)
+                self.assertEqual(row.state, IngressStagingState.PENDING)
+
+    def test_retry_while_in_flight_conflicts_without_restaging(self):
+        archive = make_report()
+        self.assert_wire_response(self.post_archive(archive), 202)
+        self.writes.clear()
+        self.storage.reset_mock()
+        self.broker.reset_mock()
+
+        response = self.post_archive(archive)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {"detail": "A report with this assembly ID is already being processed."})
+        self.assert_no_staging()
+        self.assertEqual(IngressStagingPayload.objects.count(), 1)
+
+    def test_retry_after_processing_is_accepted_without_restaging(self):
+        request_id = "processed-request"
+        report_uuid = str(uuid4())
+        IngressStagingPayload.objects.create(
+            request_id=request_id,
+            payload=None,
+            org_id=ORG,
+            cluster_id=CLUSTER,
+            assembly_id=report_uuid,
+            account=ACCOUNT,
+            state=IngressStagingState.PROCESSED,
+            stored_at=timezone.now(),
+            not_before=timezone.now(),
+        )
+
+        response = self.post_archive(make_report(report_uuid=report_uuid))
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.headers["x-rh-insights-request-id"], request_id)
+        self.assertEqual(response.json()["request_id"], request_id)
+        self.assert_no_staging()
+        self.assertEqual(IngressStagingPayload.objects.count(), 1)
+
+    def test_failed_row_does_not_block_a_new_upload(self):
+        report_uuid = str(uuid4())
+        IngressStagingPayload.objects.create(
+            request_id="failed-request",
+            payload=None,
+            org_id=ORG,
+            cluster_id=CLUSTER,
+            assembly_id=report_uuid,
+            account=ACCOUNT,
+            state=IngressStagingState.FAILED,
+            stored_at=timezone.now(),
+            not_before=timezone.now(),
+        )
+
+        self.assert_wire_response(self.post_archive(make_report(report_uuid=report_uuid)), 202)
+        self.assertEqual(IngressStagingPayload.objects.count(), 2)
+
+    def test_staging_failure_releases_the_assembly_lock(self):
+        archive = make_report()
+        self.storage.side_effect = UploadError("storage unavailable")
+        self.assertEqual(self.post_archive(archive).status_code, 503)
+        self.assertEqual(IngressStagingPayload.objects.count(), 0)
+
+        self.storage.side_effect = self.write_object
+        self.assert_wire_response(self.post_archive(archive), 202)
+
+    def test_assembly_lookup_failure_maps_to_503(self):
+        """A database fault answering the assembly lookup is a 503, not a 500."""
+        archive = make_report()
+        with patch("api.onprem_upload.find_assembly_staging_row", side_effect=DbOperationalError("db down")):
+            response = self.post_archive(archive)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"detail": "Unable to stage report."})
+        self.assert_no_staging()
+        self.assertEqual(IngressStagingPayload.objects.count(), 0)
+
+    def test_durable_stage_keeps_lock_when_s3_key_update_fails(self):
+        """A failed row update after the marker is written still accepts the upload.
+
+        Deleting the lock would reopen the assembly key so a retry could stage
+        a second copy that registration would drop the accepted objects for.
+        """
+        archive = make_report()
+        with patch("api.onprem_upload._record_lock_s3_key", side_effect=DatabaseError("unavailable")):
+            response = self.post_archive(archive)
+
+        request_id = self.assert_wire_response(response, 202)
+        self.assertEqual(len(self.writes), 3)
+        self.broker.assert_called_once()
+        row = IngressStagingPayload.objects.get(request_id=request_id)
+        self.assertIsNone(row.s3_key)
+        self.assertEqual(row.state, IngressStagingState.PENDING)
+
+        self.writes.clear()
+        self.storage.reset_mock()
+        self.broker.reset_mock()
+        retry = self.post_archive(archive)
+        self.assertEqual(retry.status_code, 409)
+        self.assert_no_staging()
+        self.assertEqual(IngressStagingPayload.objects.count(), 1)
+
+    def test_racing_upload_gets_the_conflict_response(self):
+        """A request that loses the lock-insert race still answers consistently."""
+        report_uuid = str(uuid4())
+        racing_row = IngressStagingPayload.objects.create(
+            request_id="racing-request",
+            payload=None,
+            org_id=ORG,
+            cluster_id=CLUSTER,
+            assembly_id=report_uuid,
+            account=ACCOUNT,
+            state=IngressStagingState.PENDING,
+            stored_at=timezone.now(),
+            not_before=timezone.now(),
+        )
+        with (
+            patch("api.onprem_upload.find_assembly_staging_row", side_effect=[None, racing_row]),
+            patch("api.onprem_upload.IngressStagingPayload.objects.create", side_effect=IntegrityError("dup")),
+        ):
+            response = self.post_archive(make_report(report_uuid=report_uuid))
+
+        self.assertEqual(response.status_code, 409)
+        self.assert_no_staging()
+        self.assertEqual(IngressStagingPayload.objects.count(), 1)
+
+    def test_racing_upload_retries_when_winner_vanishes(self):
+        """A lock-insert conflict whose winner disappeared frees the key.
+
+        The conflicting row was released after a staging failure or moved to
+        failed, so the insert is retried instead of answering a false 409.
+        """
+        report_uuid = str(uuid4())
+        with (
+            patch("api.onprem_upload.find_assembly_staging_row", return_value=None),
+            patch(
+                "api.onprem_upload.IngressStagingPayload.objects.create",
+                side_effect=[IntegrityError("transient conflict"), MagicMock()],
+            ),
+        ):
+            response = self.post_archive(make_report(report_uuid=report_uuid))
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(len(self.writes), 3)
+        self.broker.assert_called_once()
+
+    def test_racing_upload_503_when_conflict_persists_without_a_row(self):
+        """A conflict nobody can see means the request did not stage, not a 409."""
+        report_uuid = str(uuid4())
+        with (
+            patch("api.onprem_upload.find_assembly_staging_row", return_value=None),
+            patch("api.onprem_upload.IngressStagingPayload.objects.create", side_effect=IntegrityError("phantom")),
+        ):
+            response = self.post_archive(make_report(report_uuid=report_uuid))
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"detail": "Unable to stage report."})
+        self.assert_no_staging()
 
     def test_gateway_identity_is_required(self):
         archive = make_report()
