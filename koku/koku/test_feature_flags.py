@@ -39,6 +39,17 @@ class MockUnleashClientTest(TestCase):
         result = self.client.is_enabled("cost-management.backend.disable-ingress-rate-limit")
         self.assertTrue(result)
 
+    def test_onprem_constant_currency_returns_true(self):
+        """Static exchange rates (constant-currency) are always enabled on-prem."""
+        result = self.client.is_enabled("cost-management.backend.constant-currency")
+        self.assertTrue(result)
+
+    @override_settings(IQE_TEST_RUN=True)
+    def test_onprem_constant_currency_ignores_iqe_test_run(self):
+        """IQE_TEST_RUN no longer gates constant-currency; on-prem stays enabled."""
+        result = self.client.is_enabled("cost-management.backend.constant-currency")
+        self.assertTrue(result)
+
     def test_override_takes_precedence_over_fallback(self):
         """Override map is checked before the fallback function."""
 
